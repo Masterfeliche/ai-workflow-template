@@ -391,7 +391,7 @@ class LeanModeTests(unittest.TestCase):
 class DeterministicCheckTests(unittest.TestCase):
     DIFF = (
         "+++ b/apps/web/src/a.tsx\n+const x: any = 1;\n+const y = z as any;\n+const ok: string = 'any';\n"
-        "+++ b/apps/api/autobill/b.py\n+value = 1  # hack around it\n+count: any = 0\n+# temporary directory for uploads\n"
+        "+++ b/apps/api/app/b.py\n+value = 1  # hack around it\n+count: any = 0\n+# temporary directory for uploads\n"
         "+++ b/docs/features/X/README.md\n+# TODO list\n+**Risks:** any change\n"
         "+++ /dev/null\n+// FIXME\n"
     )
