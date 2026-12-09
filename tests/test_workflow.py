@@ -253,6 +253,7 @@ class LeanModeTests(unittest.TestCase):
     LEAN = (
         "## 1. Feature Analysis\n\n**Risk Tier:** normal\n\n"
         "**Goal:**\nList customers.\n**Execution Path:**\nGET /customers.\n**Affected Files:**\napp/customers.py\n"
+        "**Invariants:**\nCounts never go negative.\n"
         "**Risks:**\nN+1 queries.\n**Test Impact:**\nNew list tests.\n"
         "## 3. Implementation Plan\n"
         "| Subtask Key | Summary | Acceptance Criteria | Dependencies | Status |\n|---|---|---|---|---|\n"
@@ -334,7 +335,8 @@ class LeanModeTests(unittest.TestCase):
                 feature.ACTIVE_FILE = Path(directory) / "active.json"
                 feature.FEATURE_STATE_DIR = Path(directory) / "features"
                 feature.read_feature = lambda ticket, doc=self.LEAN: (doc, None)
-                feature.CONFIG = {**feature.CONFIG, "execution": {**feature.CONFIG.get("execution", {}), "commit_per_subtask": True}}
+                feature.CONFIG = {**feature.CONFIG, "execution": {**feature.CONFIG.get("execution", {}), "commit_per_subtask": True},
+                                  "checks": {"enabled": False}, "diff_hygiene": {"enabled": False}}
                 head = ["a" * 40]
                 feature.git_head_full = lambda: head[0]
                 state = feature.default_state("C-1")
@@ -347,6 +349,79 @@ class LeanModeTests(unittest.TestCase):
                 self.assertEqual(feature.load_state()["subtask_commits"], {"SUB-1.1": "bbbbbbb"})
             finally:
                 feature.ACTIVE_FILE, feature.FEATURE_STATE_DIR, feature.read_feature, feature.git_head_full, feature.CONFIG = saved
+
+    def test_complete_subtask_is_blocked_by_hygiene_issues(self):
+        with tempfile.TemporaryDirectory() as directory:
+            saved = (feature.ACTIVE_FILE, feature.FEATURE_STATE_DIR, feature.read_feature,
+                     feature.git_head_full, feature.check_diff_hygiene, feature.CONFIG)
+            try:
+                feature.ACTIVE_FILE = Path(directory) / "active.json"
+                feature.FEATURE_STATE_DIR = Path(directory) / "features"
+                feature.read_feature = lambda ticket, doc=self.LEAN: (doc, None)
+                feature.CONFIG = {**feature.CONFIG, "checks": {"enabled": False}}
+                head = ["a" * 40]
+                feature.git_head_full = lambda: head[0]
+                feature.check_diff_hygiene = lambda base: ["app/x.py: excuse comment added"]
+                state = feature.default_state("C-1")
+                state["phase"] = "execute"
+                feature.cmd_next_subtask(["SUB-1.1"], state)
+                head[0] = "b" * 40
+                with self.assertRaisesRegex(ValueError, "excuse comment"):
+                    feature.cmd_complete_subtask(["SUB-1.1"], feature.load_state())
+                self.assertEqual(feature.load_state()["current_subtask"], "SUB-1.1")
+            finally:
+                (feature.ACTIVE_FILE, feature.FEATURE_STATE_DIR, feature.read_feature,
+                 feature.git_head_full, feature.check_diff_hygiene, feature.CONFIG) = saved
+
+    def test_invariants_are_required_for_normal_analysis(self):
+        document = self.LEAN.replace("Counts never go negative.", "-")
+        missing = self.with_document(document, lambda: feature.check_analysis_evidence("C-1"))
+        self.assertTrue(any("Invariants" in item for item in missing))
+
+    def test_verification_needs_runtime_and_accepts_none_limitations(self):
+        verify = "## Verify\n**Test Commands and Results:**\npytest passed\n**Runtime Check:**\n{runtime}\n**Known Limitations / Unverified Items:**\n{limits}\n"
+        ok = self.LEAN + verify.format(runtime="GET /customers returned 200", limits="None.")
+        self.assertEqual(self.with_document(ok, lambda: feature.check_verification_evidence("C-1")), [])
+        missing = self.with_document(self.LEAN + verify.format(runtime="-", limits="TODO"),
+                                     lambda: feature.check_verification_evidence("C-1"))
+        self.assertTrue(any("Runtime Check" in item for item in missing))
+        self.assertTrue(any("Known Limitations" in item for item in missing))
+
+
+class DeterministicCheckTests(unittest.TestCase):
+    DIFF = (
+        "+++ b/apps/web/src/a.tsx\n+const x: any = 1;\n+const y = z as any;\n+const ok: string = 'any';\n"
+        "+++ b/apps/api/autobill/b.py\n+value = 1  # hack around it\n+count: any = 0\n+# temporary directory for uploads\n"
+        "+++ b/docs/features/X/README.md\n+# TODO list\n+**Risks:** any change\n"
+        "+++ /dev/null\n+// FIXME\n"
+    )
+
+    def test_hygiene_flags_code_only_and_any_only_in_typescript(self):
+        issues = feature.hygiene_issues(self.DIFF)
+        self.assertEqual(len(issues), 3)
+        self.assertEqual(sum("TypeScript" in item for item in issues), 2)
+        self.assertTrue(any("b.py" in item and "excuse" in item for item in issues))
+        self.assertFalse(any("README.md" in item for item in issues))
+
+    def test_hygiene_flags_can_be_turned_off(self):
+        saved = feature.CONFIG
+        try:
+            feature.CONFIG = {**saved, "diff_hygiene": {"enabled": True, "block_excuse_comments": False, "block_ts_any": False}}
+            self.assertEqual(feature.hygiene_issues(self.DIFF), [])
+        finally:
+            feature.CONFIG = saved
+
+    def test_configured_checks_run_only_when_enabled(self):
+        saved = feature.CONFIG
+        try:
+            feature.CONFIG = {**saved, "checks": {"enabled": False, "verify_commands": ["exit 3"]}}
+            self.assertEqual(feature.run_configured_checks("verify_commands"), [])
+            feature.CONFIG = {**saved, "checks": {"enabled": True, "verify_commands": ["true", "exit 3"]}}
+            failures = feature.run_configured_checks("verify_commands")
+            self.assertEqual(len(failures), 1)
+            self.assertIn("exit 3", failures[0])
+        finally:
+            feature.CONFIG = saved
 
 
 class SprintGateTests(unittest.TestCase):

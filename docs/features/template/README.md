@@ -112,6 +112,9 @@ test that fails (`Mutation check: <change> made <test> fail`), or `Mutation chec
 **Test Commands and Results:**
 - 
 
+**Runtime / UI Artifact (curl trace, console/network check, or screenshot path):**
+- 
+
 **Regression Evidence (paths, CI run or report):**
 - 
 

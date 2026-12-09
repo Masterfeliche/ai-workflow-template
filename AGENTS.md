@@ -18,6 +18,8 @@ Human gates: analysis, design, plan, execute, verify. Use for money, auth, migra
 4. Learning section: fill only when something surprising or reusable was discovered. Otherwise write "Nothing novel."
 5. `complete-subtask` refuses until HEAD moves.
 6. Commit format: `type(scope): description` (imperative, ≤72 chars, no period).
+7. Fix root causes. No excuse comments (`hack`, `TODO`, `FIXME`) or TS `any`; `complete-subtask` rejects them, and also runs the configured lint checks.
+8. At verify, record observed runtime behaviour (API response, browser console/network), not code reading alone. `approve verify` runs the full configured checks.
 
 ## Commands
 

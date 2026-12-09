@@ -41,8 +41,23 @@ execution:
 learning:
   require_source_references: true
 
+# Commands run from the repo root; any non-zero exit blocks the gate.
+# Set your project's commands, then enable. Example for FastAPI + Next.js:
+#   subtask_commands: ["ruff check .", "npm --prefix web run lint"]
+#   verify_commands: ["pytest -q", "npm --prefix web run build"]
+checks:
+  enabled: false
+  subtask_commands: []
+  verify_commands: []
+
+# Scans added lines in code files on complete-subtask.
+diff_hygiene:
+  enabled: true
+  block_excuse_comments: true
+  block_ts_any: true
+
 feature_analysis:
-  lean_required_sections: [goal, affected_files, risks, test_impact]
+  lean_required_sections: [goal, affected_files, invariants, risks, test_impact]
   required_sections: [execution_path, affected_files, dependencies, data_impact, security_impact, integration_impact, test_impact, blast_radius, risks, assumptions, unknowns]
 
 git_hook:

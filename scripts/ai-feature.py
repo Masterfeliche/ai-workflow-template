@@ -521,19 +521,79 @@ def check_execution_evidence(ticket, state, require_tests=None, require_mutation
             )
     return missing
 
+RUNTIME_LABELS = {
+    "normal": "Runtime Check",
+    "high": "Runtime / UI Artifact (curl trace, console/network check, or screenshot path)",
+}
+
 def check_verification_evidence(ticket):
     document, error = read_feature(ticket)
     if error:
         return [error]
     missing = []
-    for label in ["Test Commands and Results", "Known Limitations / Unverified Items"]:
-        if is_placeholder(field_body(document, label)):
-            missing.append(f"Verification field '{label}' is empty or unfilled")
-    if ticket_tier(document) == "high":
+    tier = ticket_tier(document)
+    if is_placeholder(field_body(document, "Test Commands and Results")):
+        missing.append("Verification field 'Test Commands and Results' is empty or unfilled")
+    if is_placeholder(field_body(document, RUNTIME_LABELS[tier])):
+        missing.append(f"Verification field '{RUNTIME_LABELS[tier]}' is empty or unfilled")
+    limitations = field_body(document, "Known Limitations / Unverified Items")
+    # "None" is an honest answer for limitations, unlike for most fields.
+    if is_placeholder(limitations) and (limitations or "").strip().lower().rstrip(".") not in {"none", "n/a"}:
+        missing.append("Verification field 'Known Limitations / Unverified Items' is empty or unfilled")
+    if tier == "high":
         for label in ["Regression Evidence (paths, CI run or report)", "Security Verification (or N/A with rationale)"]:
             if is_placeholder(field_body(document, label)):
                 missing.append(f"Verification field '{label}' is empty or unfilled")
     return missing
+
+# --- Deterministic checks ---
+
+CODE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+TS_SUFFIXES = (".ts", ".tsx")
+EXCUSE_COMMENT = re.compile(r"(?:#|//|/\*)\s*(?:hack|quick\s*fix|fixme|todo|xxx|ignore\s*lint)\b", re.I)
+TS_ANY = re.compile(r":\s*any\b|\bas\s+any\b|<any>")
+
+def hygiene_issues(diff_text):
+    block_comments = flag_enabled("diff_hygiene", "block_excuse_comments")
+    block_any = flag_enabled("diff_hygiene", "block_ts_any")
+    issues = []
+    path = None
+    for line in diff_text.splitlines():
+        if line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else None
+            continue
+        if not path or not line.startswith("+") or not path.endswith(CODE_SUFFIXES):
+            continue
+        added = line[1:].strip()
+        if block_comments and EXCUSE_COMMENT.search(added):
+            issues.append(f"{path}: excuse comment added; fix the root cause instead: `{added}`")
+        if block_any and path.endswith(TS_SUFFIXES) and TS_ANY.search(added):
+            issues.append(f"{path}: TypeScript `any` added; use a real type: `{added}`")
+    return issues
+
+def check_diff_hygiene(base_rev):
+    if not flag_enabled("diff_hygiene", "enabled"):
+        return []
+    try:
+        result = subprocess.run(["git", "diff", "-U0", f"{base_rev}..HEAD"],
+            capture_output=True, text=True, check=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        return [f"Could not read the subtask diff for hygiene checks: {exc}"]
+    return hygiene_issues(result.stdout)
+
+def run_configured_checks(command_key):
+    if not flag_enabled("checks", "enabled", default=False):
+        return []
+    root = subprocess.run(["git", "rev-parse", "--show-toplevel"],
+        capture_output=True, text=True).stdout.strip() or None
+    failures = []
+    for command in config_value(CONFIG, "checks", command_key, default=[]) or []:
+        print(f"Running: {command}", file=sys.stderr)
+        result = subprocess.run(command, shell=True, cwd=root, capture_output=True, text=True)
+        if result.returncode != 0:
+            tail = "\n".join((result.stdout + "\n" + result.stderr).strip().splitlines()[-12:])
+            failures.append(f"Check failed (exit {result.returncode}): {command}\n{tail}")
+    return failures
 
 def check_learning_evidence(ticket, require_source_references=None):
     document, error = read_feature(ticket)
@@ -752,6 +812,10 @@ def cmd_approve(args, state):
         missing = checkers[phase]()
         if missing:
             raise ValueError(f"Cannot approve '{phase}'; evidence gate failed:\n" + "\n".join(f"- {item}" for item in missing))
+    if phase == "verify":
+        failures = run_configured_checks("verify_commands")
+        if failures:
+            raise ValueError("Cannot approve 'verify'; configured checks failed:\n" + "\n".join(f"- {item}" for item in failures))
 
     document, error = read_feature(ticket)
     if error:
@@ -814,6 +878,9 @@ def cmd_complete_subtask(args, state):
     if commit_per and state.get("subtask_base"):
         if not head or head == state["subtask_base"]:
             raise ValueError(f"Commit {key} first; HEAD has not moved since the subtask started.")
+        problems = check_diff_hygiene(state["subtask_base"]) + run_configured_checks("subtask_commands")
+        if problems:
+            raise ValueError(f"Cannot complete {key}:\n" + "\n".join(f"- {item}" for item in problems))
         state.setdefault("subtask_commits", {})[key] = head[:7]
     state.setdefault("completed_subtasks", []).append(key)
     state["current_subtask"] = None

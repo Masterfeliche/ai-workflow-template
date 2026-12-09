@@ -5,6 +5,7 @@
 **Risk Tier:** normal
 **Goal:**
 **Affected Files:**
+**Invariants:**
 **Risks:**
 **Test Impact:**
 
@@ -26,6 +27,7 @@
 ## Verify
 
 **Test Commands and Results:**
+**Runtime Check:**
 **Known Limitations / Unverified Items:**
 
 ## Learning
@@ -34,6 +36,6 @@ Nothing novel.
 
 ## Done
 
-- [ ] Tests pass and recorded above
+- [ ] Configured checks pass at `approve verify`
 - [ ] Every subtask committed
 - [ ] CHANGELOG entry
