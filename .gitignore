@@ -1,0 +1,5 @@
+.ai-workflow-state.json
+.ai-workflow/
+__pycache__/
+*.pyc
+.env

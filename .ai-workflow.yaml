@@ -1,0 +1,50 @@
+# AI Workflow v5 configuration
+version: "5.0.0"
+
+workflow:
+  phases: [analysis, plan, execute, verify, final]
+  phases_high: [analysis, design, plan, execute, verify, learn, final]
+  human_gates_normal: [plan, verify]
+  human_gates_high: [analysis, design, plan, execute, verify]
+  human_approval_for_high_risk: true
+
+commit_rule:
+  format: "type(scope): description"
+  types: [feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert]
+  imperative: true
+  max_chars: 72
+  forbidden_punctuation: [".", ";", ":"]
+
+templates:
+  feature_source: "docs/features/template/README.md"
+  feature_source_lean: "docs/features/template/LEAN.md"
+  feature_manifest: "docs/features/{{ticket_id}}/README.md"
+
+state:
+  file: ".ai-workflow-state.json"
+  feature_dir: ".ai-workflow/state/features"
+
+docs:
+  root: "docs/"
+  architecture: "docs/architecture/"
+  design: "docs/design/"
+  knowledge_base: "docs/kb/"
+  features: "docs/features/"
+
+execution:
+  atomic_subtasks: true
+  commit_per_subtask: true
+  require_tests: true
+  require_mutation_notes: true
+  mutation_check_tiers: [high]
+
+learning:
+  require_source_references: true
+
+feature_analysis:
+  lean_required_sections: [goal, affected_files, risks, test_impact]
+  required_sections: [execution_path, affected_files, dependencies, data_impact, security_impact, integration_impact, test_impact, blast_radius, risks, assumptions, unknowns]
+
+git_hook:
+  path: ".git/hooks/commit-msg"
+  installer: "scripts/install-hooks.py"
