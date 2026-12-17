@@ -28,6 +28,7 @@ python scripts/ai-feature.py advance
 python scripts/ai-feature.py next-subtask <SUB-KEY>
 python scripts/ai-feature.py complete-subtask <SUB-KEY>
 python scripts/ai-feature.py verify
+python scripts/ai-feature.py review-info
 python scripts/ai-feature.py finalize
 python scripts/ai-feature.py reset
 ```

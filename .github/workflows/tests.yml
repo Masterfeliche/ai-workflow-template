@@ -2,7 +2,7 @@ name: Workflow tests
 
 on:
   push:
-    branches: ["main", "feature/**"]
+    branches: ["main"]
   pull_request:
 
 jobs:

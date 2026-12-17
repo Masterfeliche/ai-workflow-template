@@ -57,7 +57,7 @@ verification:
   # Model allow-lists (substring match). Empty means any model; Haiku never grades.
   normal_builder_models: []
   high_builder_models: []
-  normal_reviewer_models: []
+  normal_reviewer_models: [sonnet]
   allowed_evidence_kinds: [e2e, playwright, screenshot, runtime_log, api_trace]
 diff_hygiene:
   enabled: true

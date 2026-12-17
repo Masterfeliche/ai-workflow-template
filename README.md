@@ -32,6 +32,7 @@ python scripts/ai-feature.py complete-subtask SUB-1.1
 python scripts/ai-feature.py verify
 # Fresh Claude session:
 python scripts/ai-feature.py session register reviewer
+python scripts/ai-feature.py review-info   # HEAD and diff SHA-256 for the review
 # Create verification.json from real evidence, then:
 python scripts/ai-feature.py approve verify   # or `advance` if VERIFY is not a human gate
 python scripts/ai-feature.py advance
@@ -42,7 +43,9 @@ Record corrections before fixing:
 `python scripts/ai-feature.py correction add "Invoice remains paid after duplicate callback"`
 
 ## Trust boundary
-The SessionStart hook captures Claude's session ID, source and model, rather than accepting model-authored IDs. Gates verify artifact existence, SHA-256, Feature Map IDs, command logs, full Git HEAD, ticket diff and reviewer records.
+Gates verify artifact existence, SHA-256, Feature Map IDs, command logs, full Git HEAD, ticket diff and reviewer records.
+
+Session identity is **self-reported**. The SessionStart hook exports the session ID, source, model and transcript path, and registration checks that the transcript exists under `~/.claude/projects` and belongs to that session ID. That stops accidental or casual self-review (an agent reusing its own session, or inventing an ID), but an agent that deliberately forges environment variables and a transcript file can still pose as a reviewer. Treat the reviewer record as evidence to inspect, not proof.
 
 External cross-provider identity, reviewer behavior and deliberate RED/GREEN mutation remain attestations. Hashes prove artifact integrity, not screenshot truth or actual mutation. Stronger guarantees require isolated trusted CI jobs.
 
