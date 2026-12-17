@@ -482,22 +482,24 @@ class DeterministicCheckTests(unittest.TestCase):
             feature.CONFIG = saved
 
     def test_configured_checks_run_only_when_enabled(self):
-        saved = feature.CONFIG
+        saved = (
+            feature.CONFIG, feature.project_root, feature.ticket_evidence_dir
+        )
         try:
             with tempfile.TemporaryDirectory() as directory:
                 evidence = Path(directory) / "evidence"
                 feature.project_root = lambda: Path(directory)
                 feature.ticket_evidence_dir = lambda ticket: evidence
-                feature.CONFIG = {**saved, "checks": {"enabled": False, "verify_commands": ["exit 3"]}}
+                feature.CONFIG = {**saved[0], "checks": {"enabled": False, "verify_commands": ["exit 3"]}}
                 failures = feature.run_configured_checks("verify_commands", "TEST-1")
                 self.assertTrue(any("checks.enabled is false" in item for item in failures))
-                feature.CONFIG = {**saved, "checks": {"enabled": True, "verify_commands": ["true", "exit 3"]}}
+                feature.CONFIG = {**saved[0], "checks": {"enabled": True, "verify_commands": ["true", "exit 3"]}}
                 failures = feature.run_configured_checks("verify_commands", "TEST-1")
                 self.assertEqual(len(failures), 1)
                 self.assertIn("exit 3", failures[0])
                 self.assertTrue((evidence / "verify_commands.log").is_file())
         finally:
-            feature.CONFIG = saved
+            feature.CONFIG, feature.project_root, feature.ticket_evidence_dir = saved
 
 
 class SprintGateTests(unittest.TestCase):
