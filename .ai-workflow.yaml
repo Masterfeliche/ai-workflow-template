@@ -4,7 +4,8 @@ version: "5.1.0"
 workflow:
   phases: [analysis, design, plan, execute, verify, learn, final]
   phases_high: [analysis, design, plan, execute, verify, learn, final]
-  human_gates_normal: [plan]
+  # Normal tier: plan is required; keep verify for a human sign-off on proof (drop it to auto-close VERIFY).
+  human_gates_normal: [plan, verify]
   human_gates_high: [analysis, design, plan, execute, verify]
   human_approval_for_high_risk: true
 

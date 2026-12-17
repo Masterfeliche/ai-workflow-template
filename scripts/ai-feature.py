@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Feature workflow state and evidence gates (v5.1).
 
-Normal: 7 phases, one human gate (plan); independent VERIFY and conditional LEARN.
+Normal: 7 phases, human gates plan and (optionally) verify; independent VERIFY and conditional LEARN.
 High-risk: 7 phases, five human gates including VERIFY.
 Token-lean: short SSOTs, stdlib-only state machine, evidence-first transitions.
 
@@ -1415,6 +1415,9 @@ def validate_config():
             errors.append("checks.verify_commands must contain at least one command")
         if not isinstance(config_value(CONFIG, "checks", "user_flow_commands", default=None), list):
             errors.append("checks.user_flow_commands must be a list (use [] when not applicable)")
+        normal_gates = config_value(CONFIG, "workflow", "human_gates_normal", default=["plan"])
+        if not isinstance(normal_gates, list) or "plan" not in normal_gates or not set(normal_gates) <= {"plan", "verify"}:
+            errors.append("workflow.human_gates_normal must be [plan] or [plan, verify]")
         for key in ["normal_review_models", "high_review_models", "blocked_review_models"]:
             values = config_value(CONFIG, "verification", key, default=None)
             if not isinstance(values, list) or not values:

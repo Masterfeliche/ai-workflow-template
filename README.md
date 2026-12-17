@@ -5,7 +5,7 @@ A token-lean Claude Code workflow with a zero-dependency Python state machine an
 ## Lifecycle
 
 **Normal:** `IDLE → ANALYSIS → DESIGN → PLAN → EXECUTE → VERIFY → LEARN → FINAL`
-Human gate: **plan** only. VERIFY requires automated checks, user-level proof and a fresh-session grader. LEARN auto-skips when no human correction was recorded.
+Human gates: **plan** and **verify**. A team that trusts the automated proof can set `human_gates_normal: [plan]` to auto-close VERIFY. VERIFY requires automated checks, user-level proof and a fresh-session grader. LEARN auto-skips when no human correction was recorded.
 
 **High risk:** same phases; mandatory human gates at **analysis, design, plan, execute and verify**. VERIFY additionally requires a cross-model grade (Codex/another OpenAI coding model). Use for money, auth, migrations, destructive data changes, mass communication, publishing and external side effects.
 
@@ -31,7 +31,7 @@ At VERIFY, run `/verify` (or `python scripts/ai-feature.py verify`). Review proc
 
 ```bash
 python scripts/ai-feature.py record-review <reviewer-nonce> sonnet pass artifacts/verification/TICKET-001/review.md
-# High-risk: use codex and then human approval
+# High-risk: use codex. Then the human approves (unless verify was dropped from normal gates)
 python scripts/ai-feature.py approve verify
 ```
 

@@ -24,7 +24,7 @@ class ConfigTests(unittest.TestCase):
         config = feature.load_config()
         self.assertEqual(config["version"], "5.1.0")
         self.assertEqual(config["workflow"]["phases"], ["analysis", "design", "plan", "execute", "verify", "learn", "final"])
-        self.assertEqual(config["workflow"]["human_gates_normal"], ["plan"])
+        self.assertEqual(config["workflow"]["human_gates_normal"], ["plan", "verify"])
         self.assertTrue(config["checks"]["enabled"])
         self.assertEqual(config["workflow"]["phases_high"], ["analysis", "design", "plan", "execute", "verify", "learn", "final"])
 
@@ -346,21 +346,35 @@ class LeanModeTests(unittest.TestCase):
         reuse = self.LEAN + "**Design Classification:**\nExisting Design Reuse\n**Rationale:**\nColumns exist.\n"
         self.assertEqual(self.with_document(reuse, lambda: feature.check_design_evidence("C-1")), [])
 
-    def test_normal_tickets_have_only_plan_as_human_gate(self):
+    def test_normal_tickets_keep_plan_and_verify_as_human_gates(self):
         def human(tier):
             return set(feature.phase_order_for(tier)) - feature.auto_close_gates(tier)
 
-        self.assertEqual(human("normal"), {"plan"})
-        self.assertIn("verify", feature.auto_close_gates("normal"))
+        self.assertEqual(human("normal"), {"plan", "verify"})
         self.assertIn("learn", feature.auto_close_gates("normal"))
         self.assertEqual(human("high"), {"analysis", "design", "plan", "execute", "verify"})
 
-    def test_advance_auto_closes_verify_and_learn_for_normal(self):
-        self.assertEqual(
-            feature.auto_close_gates("normal"),
-            {"analysis", "design", "execute", "verify", "learn"}
-        )
-        self.assertNotIn("verify", feature.human_gates_for("normal"))
+    def test_normal_verify_gate_can_be_dropped(self):
+        saved = feature.HUMAN_GATES_NORMAL
+        try:
+            feature.HUMAN_GATES_NORMAL = {"plan"}
+            self.assertEqual(
+                feature.auto_close_gates("normal"),
+                {"analysis", "design", "execute", "verify", "learn"}
+            )
+        finally:
+            feature.HUMAN_GATES_NORMAL = saved
+
+    def test_config_rejects_normal_gates_without_plan(self):
+        saved = feature.CONFIG
+        try:
+            workflow = dict(saved["workflow"], human_gates_normal=["verify"])
+            feature.CONFIG = dict(saved, workflow=workflow)
+            self.assertFalse(feature.validate_config())
+            workflow["human_gates_normal"] = ["plan"]
+            self.assertTrue(feature.validate_config())
+        finally:
+            feature.CONFIG = saved
 
     def test_a_recorded_commit_satisfies_the_sha_rule_and_mutation_follows_the_tier(self):
         state = {"completed_subtasks": ["SUB-1.1"], "current_subtask": None, "subtask_commits": {"SUB-1.1": "abc1234"}}

@@ -5,7 +5,7 @@ Version: 5.1.0 — token-lean, verification-first.
 ## Lifecycle
 
 **Normal:** IDLE → ANALYSIS → DESIGN → PLAN → EXECUTE → VERIFY → LEARN → FINAL.
-Human gate: **plan** only. VERIFY needs proof + a fresh grader; LEARN skips if no human correction.
+Human gates: **plan** and **verify** (verify can be dropped in .ai-workflow.yaml). VERIFY needs proof + a fresh grader; LEARN skips if no human correction.
 **High:** same phases. Human gates: analysis, design, plan, execute, verify. VERIFY needs proof + cross-model grade.
 
 ## Rules
