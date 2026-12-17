@@ -56,7 +56,7 @@ Record each completed subtask with commit SHA, paths, actual test result and hig
 **Failure Modes and Debugging Notes:**
 **Exercises / Teach-back Questions:**
 **Knowledge Delta (proposed record IDs or N/A with rationale):**
-**Engineer Review (reviewer, date, feedback):**
+**Engineer Review (reviewer, date, feedback or gaps):**
 
 ## 7. Definition of Done
 - [ ] Implementation and automated checks pass
