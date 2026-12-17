@@ -171,6 +171,10 @@ RISK_TIERS = ("normal", "high")
 
 # --- Tier-aware helpers ---
 
+def is_v51():
+    """v5.1 evidence rules apply only to v5.1 configs; older configs keep v5 behaviour."""
+    return str(config_value(CONFIG, "version", default="")) == "5.1.0"
+
 def phases_for(tier):
     return PHASES_HIGH if tier == "high" else PHASES_NORMAL
 
@@ -625,10 +629,34 @@ def check_verification_config(ticket):
     return missing
 
 
+def check_legacy_verification_evidence(document):
+    """v5.0 VERIFY: the SSOT fields only (no Feature Map, proof files or reviewer record)."""
+    missing = []
+    tier = ticket_tier(document)
+    if is_placeholder(field_body(document, "Test Commands and Results")):
+        missing.append("Verification field 'Test Commands and Results' is empty or unfilled")
+    if is_placeholder(field_body(document, RUNTIME_LABELS[tier])):
+        missing.append(f"Verification field '{RUNTIME_LABELS[tier]}' is empty or unfilled")
+    limitations = field_body(document, "Known Limitations / Unverified Items")
+    if is_placeholder(limitations) and (limitations or "").strip().lower().rstrip(".") not in {"none", "n/a"}:
+        missing.append("Verification field 'Known Limitations / Unverified Items' is empty or unfilled")
+    if tier == "high":
+        for label in ["Regression Evidence (paths, CI run or report)", "Security Verification (or N/A with rationale)"]:
+            if is_placeholder(field_body(document, label)):
+                missing.append(f"Verification field '{label}' is empty or unfilled")
+    return missing
+
+
 def check_verification_evidence(ticket, state=None):
     document, error = read_feature(ticket)
     if error:
         return [error]
+    if not is_v51():
+        missing = check_legacy_verification_evidence(document)
+        # v5.0 normal tickets have no LEARN phase, so their ship gate also checks learning.
+        if ticket_tier(document) == "normal":
+            missing += check_learning_evidence(ticket, state)
+        return missing
     missing = check_verification_config(ticket)
     tier = ticket_tier(document)
     for label in ["Test Commands and Results", "Feature Map Flows Covered", "User-Level Evidence Artifacts"]:
@@ -749,7 +777,25 @@ def check_diff_hygiene(base_rev):
         return [f"Could not read the subtask diff for hygiene checks: {exc}"]
     return hygiene_issues(result.stdout)
 
+def run_legacy_checks(command_key):
+    """v5.0 runner: optional checks from the repo root, no evidence logs."""
+    if not flag_enabled("checks", "enabled", default=False):
+        return []
+    failures = []
+    for command in config_value(CONFIG, "checks", command_key, default=[]) or []:
+        print(f"Running: {command}", file=sys.stderr)
+        result = subprocess.run(command, shell=True, cwd=project_root(), capture_output=True, text=True)
+        if result.returncode != 0:
+            tail = "\n".join((result.stdout + "\n" + result.stderr).strip().splitlines()[-12:])
+            failures.append(f"Check failed (exit {result.returncode}): {command}\n{tail}")
+    return failures
+
+
 def run_configured_checks(command_key, ticket=None):
+    if not is_v51():
+        if command_key == "user_flow_commands":
+            return []
+        return run_legacy_checks(command_key)
     if not flag_enabled("checks", "enabled", default=False):
         if command_key == "subtask_commands":
             return []
@@ -794,6 +840,11 @@ def check_learning_evidence(ticket, state=None, require_source_references=None):
         require_source_references = flag_enabled("learning", "require_source_references")
     missing = []
     tier = ticket_tier(document)
+    if tier == "normal" and not is_v51():
+        body = section_body_phase(document, "learn") or ""
+        if is_placeholder(body):
+            missing.append("Learning section is empty or unfilled (write findings or 'Nothing novel.')")
+        return missing
     if tier == "normal":
         corrections = (state or {}).get("human_corrections") or []
         if not corrections:
@@ -1053,7 +1104,7 @@ def cmd_approve(args, state):
         clear_orphaned_subtask(state, document)
 
     if phase == "verify":
-        config_errors = check_verification_config(ticket)
+        config_errors = check_verification_config(ticket) if is_v51() else []
         if config_errors:
             raise ValueError("Verification configuration is incomplete:\n" + "\n".join(f"- {item}" for item in config_errors))
         failures = run_configured_checks("verify_commands", ticket)
@@ -1061,7 +1112,7 @@ def cmd_approve(args, state):
         if failures:
             raise ValueError("Cannot approve 'verify'; configured checks failed:\n" + "\n".join(f"- {item}" for item in failures))
 
-    if phase == "learn" and tier == "normal" and not (state.get("human_corrections") or []):
+    if phase == "learn" and tier == "normal" and is_v51() and not (state.get("human_corrections") or []):
         state["learning_status"] = "skipped_no_human_corrections"
         state.setdefault("approvals", {})["learn"] = {
             "approved_at": utc_now(),
@@ -1163,6 +1214,9 @@ def cmd_verify(args, state):
     require_ticket(state)
     require_phase(state, "verify")
     ticket = state["ticket_id"]
+    if not is_v51():
+        print("Fill the Verification section, then `approve verify`.")
+        return
     config_errors = check_verification_config(ticket)
     if config_errors:
         raise ValueError("Verification configuration is incomplete:\n" + "\n".join(f"- {item}" for item in config_errors))
@@ -1191,7 +1245,7 @@ def cmd_advance(args, state):
                 state = load_state()
                 moved = True
                 continue
-            if phase == "learn" and tier == "normal" and not (state.get("human_corrections") or []):
+            if phase == "learn" and tier == "normal" and is_v51() and not (state.get("human_corrections") or []):
                 cmd_approve([phase], state)
                 state = load_state()
                 moved = True

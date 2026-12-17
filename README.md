@@ -73,6 +73,10 @@ Set Playwright screenshots/video output to `$AI_WORKFLOW_EVIDENCE_DIR`. For CLI/
 
 Keep `AGENTS.md` and `docs/features/template/LEAN.md` lean. Detailed verification and correction workflows live in on-demand skills, and `docs/FEATURE_MAP.md` is loaded only at VERIFY. Enforcement belongs in `scripts/ai-feature.py`, not longer always-loaded prompts.
 
+## Upgrading from v5.0
+
+The v5.1 evidence rules (Feature Map, proof files, reviewer record, check logs) apply only when `version: "5.1.0"`. A project still on `version: "5.0.0"` keeps v5 behaviour: optional checks from the repo root and SSOT-only VERIFY fields. Bump the version once the project has a Feature Map and `checks.user_flow_commands`.
+
 ## Requirements
 
 Python 3.8+, Git and project-specific test tools. The workflow itself uses only the Python standard library.
