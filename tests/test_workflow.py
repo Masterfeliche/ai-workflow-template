@@ -336,7 +336,9 @@ class LeanModeTests(unittest.TestCase):
                 feature.FEATURE_STATE_DIR = Path(directory) / "features"
                 feature.read_feature = lambda ticket, doc=self.LEAN: (doc, None)
                 feature.CONFIG = {**feature.CONFIG, "execution": {**feature.CONFIG.get("execution", {}), "commit_per_subtask": True},
-                                  "checks": {"enabled": False}, "diff_hygiene": {"enabled": False}}
+                                  "checks": {"enabled": True, "subtask_commands": ["true"]},
+                                  "verification": {"artifacts_dir": str(Path(directory) / "artifacts")},
+                                  "diff_hygiene": {"enabled": False}}
                 head = ["a" * 40]
                 feature.git_head_full = lambda: head[0]
                 state = feature.default_state("C-1")
@@ -411,17 +413,25 @@ class DeterministicCheckTests(unittest.TestCase):
         finally:
             feature.CONFIG = saved
 
-    def test_configured_checks_run_only_when_enabled(self):
-        saved = feature.CONFIG
+    def test_configured_checks_fail_closed_when_disabled(self):
+        saved_config = feature.CONFIG
+        saved_load = feature.load_state
+        saved_runner = feature.run_configured_commands
         try:
-            feature.CONFIG = {**saved, "checks": {"enabled": False, "verify_commands": ["exit 3"]}}
-            self.assertEqual(feature.run_configured_checks("verify_commands"), [])
-            feature.CONFIG = {**saved, "checks": {"enabled": True, "verify_commands": ["true", "exit 3"]}}
+            feature.load_state = lambda: {"ticket_id": "C-TEST"}
+            feature.CONFIG = {**saved_config, "checks": {"enabled": False, "verify_commands": ["exit 3"]}}
+            failures = feature.run_configured_checks("verify_commands")
+            self.assertTrue(failures)
+            self.assertIn("checks.enabled must be true", failures[0])
+            feature.CONFIG = {**saved_config, "checks": {"enabled": True, "verify_commands": ["true"]}}
+            feature.run_configured_commands = lambda key, config, ticket, root: (["simulated command failure: exit 3"], [])
             failures = feature.run_configured_checks("verify_commands")
             self.assertEqual(len(failures), 1)
             self.assertIn("exit 3", failures[0])
         finally:
-            feature.CONFIG = saved
+            feature.CONFIG = saved_config
+            feature.load_state = saved_load
+            feature.run_configured_commands = saved_runner
 
 
 class SprintGateTests(unittest.TestCase):
