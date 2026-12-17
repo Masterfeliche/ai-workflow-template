@@ -22,8 +22,10 @@ commit = load_module("commit_msg", "scripts/commit-msg.py")
 class ConfigTests(unittest.TestCase):
     def test_v4_config_loads_expected_phases(self):
         config = feature.load_config()
-        self.assertEqual(config["version"], "5.0.0")
-        self.assertEqual(config["workflow"]["phases"], ["analysis", "plan", "execute", "verify", "final"])
+        self.assertEqual(config["version"], "5.1.0")
+        self.assertEqual(config["workflow"]["phases"], ["analysis", "design", "plan", "execute", "verify", "learn", "final"])
+        self.assertEqual(config["workflow"]["human_gates_normal"], ["plan"])
+        self.assertTrue(config["checks"]["enabled"])
         self.assertEqual(config["workflow"]["phases_high"], ["analysis", "design", "plan", "execute", "verify", "learn", "final"])
 
     def test_config_validation_passes(self):
@@ -286,8 +288,13 @@ class LeanModeTests(unittest.TestCase):
         missing = self.with_document(high, lambda: feature.check_analysis_evidence("C-1"))
         self.assertTrue(any("Blast Radius" in item for item in missing))
         self.assertEqual(self.with_document(self.LEAN, lambda: feature.check_learning_evidence("C-1")), [])
-        empty = self.LEAN.replace("**Key Concepts:**\nAggregate subqueries.\n**Teach-back Questions:**\nWhy no N+1?\n", "-\n")
-        self.assertTrue(any("Learning section" in item for item in self.with_document(empty, lambda: feature.check_learning_evidence("C-1"))))
+        self.assertEqual(self.with_document(self.LEAN, lambda: feature.check_learning_evidence("C-1", {})), [])
+        corrected_state = {"human_corrections": [{"summary": "Keep invoice totals tenant-scoped"}]}
+        missing_learning = self.with_document(
+            self.LEAN,
+            lambda: feature.check_learning_evidence("C-1", corrected_state)
+        )
+        self.assertTrue(any("fresh session" in item for item in missing_learning))
 
     def test_a_full_design_cannot_be_normal_risk(self):
         document = self.LEAN + "**Design Classification:**\nfull\n**Rationale:**\nNew service.\n"
@@ -296,27 +303,21 @@ class LeanModeTests(unittest.TestCase):
         reuse = self.LEAN + "**Design Classification:**\nExisting Design Reuse\n**Rationale:**\nColumns exist.\n"
         self.assertEqual(self.with_document(reuse, lambda: feature.check_design_evidence("C-1")), [])
 
-    def test_normal_tickets_stop_only_at_plan_and_verify(self):
+    def test_normal_tickets_have_only_plan_as_human_gate(self):
         def human(tier):
             return set(feature.phase_order_for(tier)) - feature.auto_close_gates(tier)
 
-        self.assertEqual(human("normal"), {"plan", "verify"})
+        self.assertEqual(human("normal"), {"plan"})
+        self.assertIn("verify", feature.auto_close_gates("normal"))
+        self.assertIn("learn", feature.auto_close_gates("normal"))
         self.assertEqual(human("high"), {"analysis", "design", "plan", "execute", "verify"})
 
-    def test_advance_stops_a_normal_ticket_at_verify(self):
-        with tempfile.TemporaryDirectory() as directory:
-            original = (feature.ACTIVE_FILE, feature.FEATURE_STATE_DIR, feature.read_feature)
-            try:
-                feature.ACTIVE_FILE = Path(directory) / "active.json"
-                feature.FEATURE_STATE_DIR = Path(directory) / "features"
-                feature.read_feature = lambda ticket, doc=self.LEAN: (doc, None)
-                state = feature.default_state("C-1")
-                state.update(phase="execute", completed_subtasks=["SUB-1.1"], subtask_commits={"SUB-1.1": "abc1234"})
-                feature.save_state(state)
-                feature.cmd_advance([], feature.load_state())
-                self.assertEqual(feature.load_state()["phase"], "verify")
-            finally:
-                feature.ACTIVE_FILE, feature.FEATURE_STATE_DIR, feature.read_feature = original
+    def test_advance_auto_closes_verify_and_learn_for_normal(self):
+        self.assertEqual(
+            feature.auto_close_gates("normal"),
+            {"analysis", "design", "execute", "verify", "learn"}
+        )
+        self.assertNotIn("verify", feature.human_gates_for("normal"))
 
     def test_a_recorded_commit_satisfies_the_sha_rule_and_mutation_follows_the_tier(self):
         state = {"completed_subtasks": ["SUB-1.1"], "current_subtask": None, "subtask_commits": {"SUB-1.1": "abc1234"}}
@@ -378,15 +379,79 @@ class LeanModeTests(unittest.TestCase):
         missing = self.with_document(document, lambda: feature.check_analysis_evidence("C-1"))
         self.assertTrue(any("Invariants" in item for item in missing))
 
-    def test_verification_needs_runtime_and_accepts_none_limitations(self):
-        verify = "## Verify\n**Test Commands and Results:**\npytest passed\n**Runtime Check:**\n{runtime}\n**Known Limitations / Unverified Items:**\n{limits}\n"
-        ok = self.LEAN + verify.format(runtime="GET /customers returned 200", limits="None.")
-        self.assertEqual(self.with_document(ok, lambda: feature.check_verification_evidence("C-1")), [])
-        missing = self.with_document(self.LEAN + verify.format(runtime="-", limits="TODO"),
-                                     lambda: feature.check_verification_evidence("C-1"))
-        self.assertTrue(any("Runtime Check" in item for item in missing))
-        self.assertTrue(any("Known Limitations" in item for item in missing))
+    def test_verification_requires_config_and_independent_user_proof(self):
+        self.assertEqual(feature.check_verification_config("C-1"), [])
 
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            evidence = root / "artifacts" / "verification" / "C-1"
+            evidence.mkdir(parents=True)
+            (evidence / "verify_commands.log").write_text("unit checks passed", encoding="utf-8")
+            (evidence / "user_flow_commands.log").write_text("CLI journey passed", encoding="utf-8")
+            (evidence / "verify-session.md").write_text(
+                "Started a feature, checked status, expected and actual output matched.",
+                encoding="utf-8"
+            )
+            report = evidence / "review.md"
+            report.write_text("Verdict: PASS\nReviewed flows and evidence.", encoding="utf-8")
+
+            saved = (
+                feature.CONFIG, feature.read_feature, feature.project_root,
+                feature.ticket_evidence_dir, feature.git_head_full,
+                feature.git_worktree_fingerprint
+            )
+            document = (
+                "**Risk Tier:** normal\n"
+                "## Verify\n"
+                "**Test Commands and Results:**\nunit checks passed\n"
+                "**Feature Map Flows Covered:**\nStart and status\n"
+                "**Runtime Check:**\nCLI output matched expectations\n"
+                "**User-Level Evidence Artifacts:**\nartifacts/verification/C-1/verify-session.md\n"
+                "**Known Limitations / Unverified Items:**\nNone.\n"
+            )
+            try:
+                feature.CONFIG = {
+                    **saved[0],
+                    "checks": {
+                        "enabled": True,
+                        "verify_commands": ["python -m unittest"],
+                        "user_flow_commands": ["python -m unittest tests.test_cli_flows"]
+                    },
+                    "verification": {
+                        "feature_map": "docs/FEATURE_MAP.md",
+                        "evidence_dir": "artifacts/verification",
+                        "normal_review_models": ["sonnet", "opus"],
+                        "blocked_review_models": ["haiku"]
+                    }
+                }
+                feature.read_feature = lambda ticket: (document, None)
+                feature.project_root = lambda: root
+                feature.ticket_evidence_dir = lambda ticket: evidence
+                feature.git_head_full = lambda: "abc1234"
+                feature.git_worktree_fingerprint = lambda: "worktree-1"
+                state = {
+                    "builder_session_nonce": "builder-session",
+                    "verification_review": {
+                        "reviewer_session_nonce": "fresh-reviewer",
+                        "verdict": "pass",
+                        "reviewed_revision": "abc1234",
+                        "reviewed_worktree_sha256": "worktree-1",
+                        "report_path": "artifacts/verification/C-1/review.md",
+                        "report_sha256": feature.file_sha256(report),
+                        "model": "sonnet"
+                    }
+                }
+                self.assertEqual(feature.check_verification_evidence("C-1", state), [])
+                (evidence / "verify-session.md").unlink()
+                (evidence / "user_flow_commands.log").unlink()
+                missing_proof = feature.check_verification_evidence("C-1", state)
+                self.assertTrue(any("user-flow command output" in item or "user-level proof" in item for item in missing_proof))
+            finally:
+                (
+                    feature.CONFIG, feature.read_feature, feature.project_root,
+                    feature.ticket_evidence_dir, feature.git_head_full,
+                    feature.git_worktree_fingerprint
+                ) = saved
 
 class DeterministicCheckTests(unittest.TestCase):
     DIFF = (
@@ -414,12 +479,18 @@ class DeterministicCheckTests(unittest.TestCase):
     def test_configured_checks_run_only_when_enabled(self):
         saved = feature.CONFIG
         try:
-            feature.CONFIG = {**saved, "checks": {"enabled": False, "verify_commands": ["exit 3"]}}
-            self.assertEqual(feature.run_configured_checks("verify_commands"), [])
-            feature.CONFIG = {**saved, "checks": {"enabled": True, "verify_commands": ["true", "exit 3"]}}
-            failures = feature.run_configured_checks("verify_commands")
-            self.assertEqual(len(failures), 1)
-            self.assertIn("exit 3", failures[0])
+            with tempfile.TemporaryDirectory() as directory:
+                evidence = Path(directory) / "evidence"
+                feature.project_root = lambda: Path(directory)
+                feature.ticket_evidence_dir = lambda ticket: evidence
+                feature.CONFIG = {**saved, "checks": {"enabled": False, "verify_commands": ["exit 3"]}}
+                failures = feature.run_configured_checks("verify_commands", "TEST-1")
+                self.assertTrue(any("checks.enabled is false" in item for item in failures))
+                feature.CONFIG = {**saved, "checks": {"enabled": True, "verify_commands": ["true", "exit 3"]}}
+                failures = feature.run_configured_checks("verify_commands", "TEST-1")
+                self.assertEqual(len(failures), 1)
+                self.assertIn("exit 3", failures[0])
+                self.assertTrue((evidence / "verify_commands.log").is_file())
         finally:
             feature.CONFIG = saved
 
