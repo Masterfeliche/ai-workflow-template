@@ -450,6 +450,26 @@ class LeanModeTests(unittest.TestCase):
         shipped = (ROOT / "docs" / "FEATURE_MAP.md").read_text(encoding="utf-8")
         self.assertEqual(feature.feature_map_problems(shipped), [])
 
+    def test_covered_flows_must_exist_and_appear_in_proof(self):
+        feature_map = (
+            "## User-facing Features\n| Feature | Outcome |\n|---|---|\n"
+            "| Log in | Dashboard loads |\n| Export invoices | CSV downloads |\n"
+        )
+        self.assertEqual(feature.feature_map_flow_names(feature_map), ["Log in", "Export invoices"])
+        self.assertEqual(feature.covered_flows("- Log in\n- `Export invoices`"), ["Log in", "Export invoices"])
+        self.assertEqual(feature.covered_flows("Log in, Export invoices"), ["Log in", "Export invoices"])
+        document = "**Feature Map Flows Covered:**\n- Log in\n- Export invoices\n**Runtime Check:**\nok\n"
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = Path(directory)
+            (evidence / "verify-session.md").write_text("Log in: dashboard loaded.\n", encoding="utf-8")
+            problems = feature.covered_flow_problems(document, feature_map, evidence)
+            self.assertEqual(len(problems), 1)
+            self.assertIn("Export invoices", problems[0])
+            (evidence / "review.md").write_text("Verdict: PASS\nExport invoices: CSV opened.\n", encoding="utf-8")
+            self.assertEqual(feature.covered_flow_problems(document, feature_map, evidence), [])
+            renamed = document.replace("Export invoices", "Export bills")
+            self.assertTrue(any("not a row" in item for item in feature.covered_flow_problems(renamed, feature_map, evidence)))
+
     def test_verification_requires_config_and_independent_user_proof(self):
         self.assertEqual(feature.check_verification_config("C-1"), [])
 
@@ -472,7 +492,7 @@ class LeanModeTests(unittest.TestCase):
             saved_home = os.environ.get("HOME")
             os.environ["HOME"] = str(home)
             (evidence / "verify-session.md").write_text(
-                "Started a feature, checked status, expected and actual output matched.",
+                "Start a feature: ran start, checked status, expected and actual output matched.",
                 encoding="utf-8"
             )
             report = evidence / "review.md"
@@ -487,7 +507,7 @@ class LeanModeTests(unittest.TestCase):
                 "**Risk Tier:** normal\n"
                 "## Verify\n"
                 "**Test Commands and Results:**\nunit checks passed\n"
-                "**Feature Map Flows Covered:**\nStart and status\n"
+                "**Feature Map Flows Covered:**\n- Start a feature\n"
                 "**Runtime Check:**\nCLI output matched expectations\n"
                 "**User-Level Evidence Artifacts:**\nartifacts/verification/C-1/verify-session.md\n"
                 "**Known Limitations / Unverified Items:**\nNone.\n"
@@ -527,6 +547,11 @@ class LeanModeTests(unittest.TestCase):
                     }
                 }
                 self.assertEqual(feature.check_verification_evidence("C-1", state), [])
+
+                feature.read_feature = lambda ticket: (document.replace("- Start a feature", "Log in"), None)
+                unknown = feature.check_verification_evidence("C-1", state)
+                self.assertTrue(any("not a row in the Feature Map" in item for item in unknown), unknown)
+                feature.read_feature = lambda ticket: (document, None)
 
                 state["builder_sessions"] = ["reviewer-session"]
                 self_review = feature.check_verification_evidence("C-1", state)

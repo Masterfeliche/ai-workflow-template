@@ -683,12 +683,63 @@ RUNTIME_LABELS = {
 PLACEHOLDER_CELL = re.compile(r"^(\[[^\]]*\]|\{\{.*\}\}|todo|tbd)$", re.I)
 
 
-def feature_map_problems(feature_map):
-    """The User-facing Features section must list real rows, not template placeholders."""
+def feature_map_section(feature_map):
+    """Text of the '## User-facing Features' section, or None when it is missing."""
     match = re.search(r"^##\s+User-facing Features\s*$", feature_map, re.I | re.M)
     if not match:
+        return None
+    return re.split(r"(?m)^##\s", feature_map[match.end():], maxsplit=1)[0]
+
+
+def feature_map_flow_names(feature_map):
+    """First-column names of the User-facing Features table."""
+    section = feature_map_section(feature_map) or ""
+    table = [line.strip() for line in section.splitlines() if line.strip().startswith("|")]
+    names = []
+    for row in table[2:]:
+        first = row.strip("|").split("|")[0].strip()
+        if first:
+            names.append(first)
+    return names
+
+
+def covered_flows(field_text):
+    """Flow names listed in the SSOT 'Feature Map Flows Covered' field (lines or comma lists)."""
+    names = []
+    for line in (field_text or "").splitlines():
+        line = line.strip().lstrip("-*").strip().strip("`").strip()
+        if not line:
+            continue
+        names.extend(part.strip().strip("`").strip() for part in line.split(",") if part.strip())
+    return names
+
+
+def covered_flow_problems(document, feature_map, evidence_dir):
+    """Covered flows must be real Feature Map rows and must appear in the written proof."""
+    listed = covered_flows(field_body(document, "Feature Map Flows Covered"))
+    if not listed:
+        return []
+    known = {name.lower(): name for name in feature_map_flow_names(feature_map)}
+    proof_text = ""
+    if evidence_dir.is_dir():
+        for item in sorted(evidence_dir.rglob("*")):
+            if item.is_file() and (item.suffix.lower() == ".md" or item.name == "verify-session.log"):
+                proof_text += item.read_text(encoding="utf-8", errors="replace").lower() + "\n"
+    problems = []
+    for name in listed:
+        if name.lower() not in known:
+            problems.append(f"Feature Map Flows Covered lists '{name}', which is not a row in the Feature Map")
+        elif name.lower() not in proof_text:
+            problems.append(
+                f"No proof mentions covered flow '{name}'; describe it in verify-session.md or the review report")
+    return problems
+
+
+def feature_map_problems(feature_map):
+    """The User-facing Features section must list real rows, not template placeholders."""
+    section = feature_map_section(feature_map)
+    if section is None:
         return ["Feature Map must contain a '## User-facing Features' section"]
-    section = re.split(r"(?m)^##\s", feature_map[match.end():], maxsplit=1)[0]
     table = [line.strip() for line in section.splitlines() if line.strip().startswith("|")]
     if not table:
         return ["Feature Map user-facing feature inventory is empty"] if is_placeholder(section) else []
@@ -746,17 +797,9 @@ def check_legacy_verification_evidence(document):
     return missing
 
 
-def check_verification_evidence(ticket, state=None):
-    document, error = read_feature(ticket)
-    if error:
-        return [error]
-    if not is_v51():
-        missing = check_legacy_verification_evidence(document)
-        # v5.0 normal tickets have no LEARN phase, so their ship gate also checks learning.
-        if ticket_tier(document) == "normal":
-            missing += check_learning_evidence(ticket, state)
-        return missing
-    missing = check_verification_config(ticket)
+def check_verification_proof(ticket, document):
+    """SSOT verification fields, command logs, user-level proof and covered flows."""
+    missing = []
     tier = ticket_tier(document)
     for label in ["Test Commands and Results", "Feature Map Flows Covered", "User-Level Evidence Artifacts"]:
         if is_placeholder(field_body(document, label)):
@@ -803,6 +846,29 @@ def check_verification_evidence(ticket, state=None):
     }
     if candidates and not any(ref.lower() in artifact_field.lower() for ref in artifact_refs):
         missing.append("User-Level Evidence Artifacts must reference an actual file under the ticket evidence directory")
+    try:
+        map_path = project_path(config_value(CONFIG, "verification", "feature_map", default="docs/FEATURE_MAP.md"))
+        if map_path.is_file():
+            missing += covered_flow_problems(document, map_path.read_text(encoding="utf-8"), evidence_dir)
+    except (OSError, ValueError):
+        pass  # check_verification_config reports an unusable Feature Map path
+    return missing
+
+
+def check_verification_evidence(ticket, state=None):
+    document, error = read_feature(ticket)
+    if error:
+        return [error]
+    if not is_v51():
+        missing = check_legacy_verification_evidence(document)
+        # v5.0 normal tickets have no LEARN phase, so their ship gate also checks learning.
+        if ticket_tier(document) == "normal":
+            missing += check_learning_evidence(ticket, state)
+        return missing
+    missing = check_verification_config(ticket)
+    missing += check_verification_proof(ticket, document)
+    tier = ticket_tier(document)
+    evidence_dir = ticket_evidence_dir(ticket)
 
     if not isinstance(state, dict):
         missing.append("No workflow state was supplied for independent reviewer verification")
