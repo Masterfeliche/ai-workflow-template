@@ -799,7 +799,7 @@ def check_learning_evidence(ticket, state=None, require_source_references=None):
             return missing + ["A fresh session must register the deterministic regression test"]
         if test.get("session_nonce") == (state or {}).get("builder_session_nonce"):
             missing.append("Regression test must be authored in a fresh session, not the builder session")
-        if str(test.get("model", "")).lower() == "haiku":
+        if "haiku" in str(test.get("model", "")).lower():
             missing.append("Haiku cannot author the correction regression test")
         try:
             test_path = project_path(test.get("path", ""))
@@ -1243,7 +1243,7 @@ def cmd_record_review(args, state):
     allowed_key = "high_review_models" if tier == "high" else "normal_review_models"
     allowed = [str(item).lower() for item in config_value(CONFIG, "verification", allowed_key, default=[])]
     blocked = [str(item).lower() for item in config_value(CONFIG, "verification", "blocked_review_models", default=["haiku"])]
-    if model in blocked or model not in allowed:
+    if any(item in model for item in blocked) or model not in allowed:
         raise ValueError(f"Model '{model}' is not allowed to grade {tier}-risk work")
     report = project_path(report_value)
     evidence_dir = ticket_evidence_dir(state["ticket_id"]).resolve()
@@ -1296,7 +1296,7 @@ def cmd_record_learning_test(args, state):
     nonce, model, path_value = args
     if len(nonce) < 8 or nonce == state.get("builder_session_nonce"):
         raise ValueError("Test author nonce must differ from the builder session nonce")
-    if model.lower() == "haiku":
+    if "haiku" in model.lower():
         raise ValueError("Haiku is read-only and cannot author regression tests")
     path = project_path(path_value)
     if not path.is_file():
