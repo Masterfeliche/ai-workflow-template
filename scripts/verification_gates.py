@@ -23,6 +23,7 @@ PASSING_RESULTS = {
 }
 EXIT_ZERO = re.compile(r"(?m)^EXIT_CODE:\s*0\s*$")
 FEATURE_MAP_HEADING = re.compile(r"^##\s+(FM-\d{3,})\b", re.M)
+PLACEHOLDER_FIELD = re.compile(r"^- \*\*[^*]+:\*\*\s*\[[^\]]*\]\s*$", re.M)
 NORMAL_TIER = re.compile(r"^\*\*Risk Tier:\*\*\s*normal\b", re.I | re.M)
 
 
@@ -55,12 +56,33 @@ def head(root="."):
 
 
 def diff_hash(root, base):
+    """SHA-256 of the raw bytes of `git diff --binary base..HEAD` (matches sha256sum)."""
     if not base:
         return None
-    result = git(root, "diff", "--binary", f"{base}..HEAD")
+    result = subprocess.run(["git", "diff", "--binary", f"{base}..HEAD"], cwd=str(root), capture_output=True)
     if result.returncode != 0:
         return None
-    return hashlib.sha256(result.stdout.encode()).hexdigest()
+    return hashlib.sha256(result.stdout).hexdigest()
+
+
+def transcript_problem(session_id, transcript_path):
+    """Claude sessions must point at their own transcript under ~/.claude/projects.
+
+    This makes casual impersonation fail; it is not tamper-proof (see README trust boundary).
+    """
+    if not transcript_path:
+        return "Session transcript path missing. Update the SessionStart hook and start a new session."
+    path = Path(transcript_path).expanduser().resolve()
+    projects = (Path.home() / ".claude" / "projects").resolve()
+    try:
+        path.relative_to(projects)
+    except ValueError:
+        return f"Transcript is not under {projects}: {path}"
+    if path.stem != session_id:
+        return f"Transcript {path.name} does not belong to session {session_id}"
+    if not path.is_file() or path.stat().st_size == 0:
+        return f"Transcript for session {session_id} does not exist yet; send a message first"
+    return None
 
 
 def sha256(path):
@@ -116,7 +138,7 @@ def registered(state, role, session_id):
 
 
 def register_session(state, role, provider, model, session_id=None,
-                     capture_method="manual_attestation", source=None):
+                     capture_method="manual_attestation", source=None, transcript_path=None):
     if role not in ROLES:
         raise ValueError("Role must be builder, reviewer or learner")
     if not provider or not model:
@@ -129,6 +151,7 @@ def register_session(state, role, provider, model, session_id=None,
         "model": model.strip().lower(),
         "capture_method": capture_method,
         "source": source,
+        "transcript_path": transcript_path,
         "registered_at": now(),
     }
     if not item["session_id"]:
@@ -202,6 +225,10 @@ def check_reviewer(manifest, state, tier, builder, config):
     if tier == "normal":
         if record.get("capture_method") != SESSION_START or record.get("source") != "startup":
             errors.append("Normal reviewer must be a fresh Claude startup session")
+        elif transcript_problem(record.get("session_id"), record.get("transcript_path")):
+            errors.append("Reviewer transcript: " + transcript_problem(record.get("session_id"), record.get("transcript_path")))
+        elif record.get("transcript_path") == builder.get("transcript_path"):
+            errors.append("Reviewer and builder share a transcript")
         if not model_allowed(config, "normal_reviewer_models", record.get("model")):
             errors.append(f"Reviewer model '{record.get('model')}' is not allowed for normal tier")
     elif record.get("provider") == builder.get("provider"):
@@ -244,16 +271,26 @@ def check_feature_map(manifest, root, config):
     errors = []
     known = set()
     fmap = safe_file(root, cfg(config, "verification", "feature_map", default="docs/FEATURE_MAP.md"))
+    sections = {}
     if fmap is None:
         errors.append("Feature Map missing")
     else:
-        known = set(FEATURE_MAP_HEADING.findall(fmap.read_text(encoding="utf-8")))
-        if not known:
+        text = fmap.read_text(encoding="utf-8")
+        parts = re.split(r"(?m)^(?=##\s)", text)
+        for part in parts:
+            match = FEATURE_MAP_HEADING.match(part)
+            if match:
+                sections[match.group(1)] = part
+        if not sections:
             errors.append("Feature Map needs FM-NNN headings")
     ids = manifest.get("feature_map_ids")
     if not isinstance(ids, list) or not ids:
         return errors + ["feature_map_ids must identify affected user flows"], []
-    errors.extend(f"Unknown Feature Map ID: {item}" for item in ids if item not in known)
+    for item in ids:
+        if item not in sections:
+            errors.append(f"Unknown Feature Map ID: {item}")
+        elif PLACEHOLDER_FIELD.search(sections[item]):
+            errors.append(f"Feature Map flow {item} still has [placeholder] fields")
     return errors, ids
 
 

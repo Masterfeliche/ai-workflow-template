@@ -424,6 +424,12 @@ class DeterministicCheckTests(unittest.TestCase):
             feature.IS_V51 = False
             self.assertTrue(feature.validate_config())
             self.assertEqual(feature.run_configured_checks("verify_commands"), [])
+            # v5.0 with checks on: no E2E stage required, failures still block.
+            feature.CONFIG = {**saved_config, "version": "5.0.0",
+                              "checks": {"enabled": True, "verify_commands": ["true"]}}
+            self.assertEqual(feature.run_configured_checks("verify_commands"), [])
+            feature.CONFIG["checks"]["verify_commands"] = ["exit 3"]
+            self.assertIn("exit 3", feature.run_configured_checks("verify_commands")[0])
         finally:
             feature.CONFIG, feature.IS_V51 = saved_config, saved_v51
 

@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from verification_gates import (
     register_session, record_human_correction, validate_verification,
     validate_learning, run_configured_commands, validate_v51_config,
+    diff_hash, transcript_problem,
 )
 
 CONFIG_FILE = Path(".ai-workflow.yaml")
@@ -598,9 +599,24 @@ def check_diff_hygiene(base_rev):
         return [f"Could not read the subtask diff for hygiene checks: {exc}"]
     return hygiene_issues(result.stdout)
 
-def run_configured_checks(command_key):
-    if not IS_V51 and not flag_enabled("checks", "enabled", default=False):
+def run_legacy_checks(command_key):
+    """v5.0 behaviour: run commands from the repo root, no evidence logs, no E2E stage."""
+    if not flag_enabled("checks", "enabled", default=False):
         return []
+    root = subprocess.run(["git", "rev-parse", "--show-toplevel"],
+        capture_output=True, text=True).stdout.strip() or None
+    failures = []
+    for command in config_value(CONFIG, "checks", command_key, default=[]) or []:
+        print(f"Running: {command}", file=sys.stderr)
+        result = subprocess.run(command, shell=True, cwd=root, capture_output=True, text=True)
+        if result.returncode != 0:
+            tail = "\n".join((result.stdout + "\n" + result.stderr).strip().splitlines()[-12:])
+            failures.append(f"Check failed (exit {result.returncode}): {command}\n{tail}")
+    return failures
+
+def run_configured_checks(command_key):
+    if not IS_V51:
+        return run_legacy_checks(command_key)
     state = load_state()
     ticket = state.get("ticket_id")
     if not ticket:
@@ -615,8 +631,14 @@ def check_learning_evidence(ticket, state=None, require_source_references=None):
     if require_source_references is None:
         require_source_references = flag_enabled("learning", "require_source_references")
     missing = []
-    if IS_V51 and ticket_tier(document) == "normal" and state is not None:
-        return validate_learning(ticket, state, CONFIG, Path.cwd())
+    if IS_V51 and state is not None:
+        if state.get("human_corrections"):
+            missing += validate_learning(ticket, state, CONFIG, Path.cwd())
+            if not missing:
+                # The regression tests land after VERIFY; prove the suite still passes with them.
+                missing += run_configured_checks("verify_commands")
+        if ticket_tier(document) == "normal":
+            return missing
     if ticket_tier(document) == "normal":
         body = section_body_phase(document, "learn") or ""
         if is_placeholder(body) or body.strip().lower() in ("", "-", "todo", "tbd"):
@@ -698,6 +720,17 @@ def require_phase(state, phase):
     if state.get("phase") != phase:
         raise ValueError(f"Command requires phase '{phase}', current phase is '{state.get('phase')}'.")
 
+def ticket_base_from_history(ticket):
+    """For tickets started before v5.1: the parent of the commit that first added the SSOT."""
+    path = feature_readme(ticket).as_posix()
+    added = subprocess.run(["git", "log", "--diff-filter=A", "--format=%H", "--", path],
+        capture_output=True, text=True)
+    commits = added.stdout.split()
+    if added.returncode or not commits:
+        return None
+    parent = subprocess.run(["git", "rev-parse", f"{commits[-1]}^"], capture_output=True, text=True)
+    return parent.stdout.strip() if parent.returncode == 0 else None
+
 def cmd_start(args, state):
     usage = "Usage: ai-feature.py start <TICKET-ID> --tier normal|high"
     if not args:
@@ -737,7 +770,7 @@ def cmd_start(args, state):
         print(f"Started feature {ticket}.")
     next_state["ticket_id"] = ticket
     if not next_state.get("ticket_base_revision"):
-        next_state["ticket_base_revision"] = git_head_full()
+        next_state["ticket_base_revision"] = ticket_base_from_history(ticket) or git_head_full()
     if not next_state.get("ticket_base_revision"):
         raise ValueError("Start inside a Git repository with at least one commit.")
     save_state(next_state)
@@ -915,6 +948,8 @@ def cmd_verify(args, state):
     if not IS_V51:
         print("Fill the Verification section, then `approve verify`.")
         return
+    if working_tree_dirty():
+        raise ValueError("Commit or discard all changes before /verify; its logs are bound to HEAD.")
     failures, log_paths = run_configured_commands("verify_commands", CONFIG, state["ticket_id"], Path.cwd())
     if failures:
         raise ValueError("VERIFY commands failed:\n" + "\n".join(f"- {item}" for item in failures))
@@ -924,6 +959,20 @@ def cmd_verify(args, state):
     state["verification_run"] = {"revision": revision, "log_paths": log_paths, "ran_at": utc_now()}
     save_state(state)
     print("Configured checks passed. Exercise Feature Map journeys, capture real evidence and obtain independent review.")
+
+def working_tree_dirty():
+    result = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True, text=True)
+    return result.returncode != 0 or bool(result.stdout.strip())
+
+def cmd_review_info(args, state):
+    require_ticket(state)
+    base = state.get("ticket_base_revision")
+    print(f"Ticket:          {state['ticket_id']}")
+    print(f"Ticket base:     {base}")
+    print(f"HEAD:            {git_head_full()}")
+    print(f"Diff SHA-256:    {diff_hash('.', base)}")
+    print("Copy HEAD, diff SHA-256 and your session ID into the review artifact.")
 
 def cmd_advance(args, state):
     require_ticket(state)
@@ -1025,15 +1074,20 @@ def cmd_session(args, state):
         session_id = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
         source = os.environ.get("CLAUDE_CODE_SESSION_SOURCE", "")
         model = os.environ.get("CLAUDE_CODE_MODEL_ID", "") or "unknown"
+        transcript = os.environ.get("CLAUDE_CODE_TRANSCRIPT_PATH", "")
         if not session_id or not source:
             raise ValueError("Session identity missing. Enable SessionStart hook and start a new session.")
+        problem = transcript_problem(session_id, transcript)
+        if problem:
+            raise ValueError(problem)
         provider, capture_method = "anthropic", "claude_session_start"
     elif len(args) == 5:
         provider, model, session_id = args[2:5]
         source, capture_method = "external", "external_attestation"
     else:
         raise ValueError("Usage: session register <role> OR session register reviewer <provider> <model> <external-session-id>")
-    record = register_session(state, role, provider, model, session_id, capture_method, source)
+    record = register_session(state, role, provider, model, session_id, capture_method, source,
+                              transcript if capture_method == "claude_session_start" else None)
     save_state(state)
     print(f"Registered {role} session: {record['session_id']} ({record['provider']} / {record['model']}, source={record['source']})")
 
@@ -1049,6 +1103,7 @@ def cmd_correction(args, state):
 
 COMMANDS = {
     "session": cmd_session,
+    "review-info": cmd_review_info,
     "correction": cmd_correction,
     "start": cmd_start,
     "status": cmd_status,

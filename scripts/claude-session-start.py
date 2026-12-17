@@ -23,6 +23,8 @@ def main():
             handle.write(f"export CLAUDE_CODE_SESSION_ID={shlex.quote(sid)}\n")
             handle.write(f"export CLAUDE_CODE_SESSION_SOURCE={shlex.quote(source)}\n")
             handle.write(f"export CLAUDE_CODE_MODEL_ID={shlex.quote(model)}\n")
+            transcript=str(event.get("transcript_path") or "")
+            handle.write(f"export CLAUDE_CODE_TRANSCRIPT_PATH={shlex.quote(transcript)}\n")
     context=f"AI Workflow v5.1 session_id={sid}; source={source}; model={model}. Register your workflow role before acting."
     print(json.dumps({"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":context}}))
     return 0

@@ -1,9 +1,12 @@
+import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"scripts"))
@@ -98,6 +101,43 @@ class V51GateTests(unittest.TestCase):
             config["verification"]["normal_builder_models"]=["opus","sonnet"]
             self.assertEqual(gates.validate_verification("T-1",state,config,root),[])
 
+    def test_reviewer_without_own_transcript_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root,state,config=self.verified_workspace(Path(tmp))
+            state["reviewer_sessions"][0]["transcript_path"]=None
+            errors=gates.validate_verification("T-1",state,config,root)
+            self.assertTrue(any("Reviewer transcript" in e for e in errors),errors)
+
+    def test_transcript_must_match_session_and_live_under_claude_projects(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home=Path(tmp)
+            with mock.patch.dict(os.environ,{"HOME":str(home)}):
+                good=home/".claude/projects/p/s-1.jsonl"; good.parent.mkdir(parents=True); good.write_text("x")
+                outside=home/"s-1.jsonl"; outside.write_text("x")
+                self.assertIsNone(gates.transcript_problem("s-1",str(good)))
+                self.assertIn("does not belong",gates.transcript_problem("s-2",str(good)))
+                self.assertIn("not under",gates.transcript_problem("s-1",str(outside)))
+                self.assertIn("missing",gates.transcript_problem("s-1",""))
+
+    def test_diff_hash_matches_sha256sum_with_crlf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            run=lambda *a: subprocess.run(["git",*a],cwd=root,check=True,capture_output=True)
+            run("init"); run("config","user.name","T"); run("config","user.email","t@example.test")
+            (root/"a.txt").write_text("a\n"); run("add","."); run("commit","-m","base")
+            base=subprocess.run(["git","rev-parse","HEAD"],cwd=root,capture_output=True,text=True).stdout.strip()
+            (root/"b.txt").write_bytes(b"hello\r\nworld\r\n"); run("add","."); run("commit","-m","crlf")
+            raw=subprocess.run(["git","diff","--binary",f"{base}..HEAD"],cwd=root,capture_output=True).stdout
+            self.assertEqual(gates.diff_hash(root,base),hashlib.sha256(raw).hexdigest())
+
+    def test_placeholder_feature_map_flow_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root,state,config=self.verified_workspace(Path(tmp))
+            (root/"docs/FEATURE_MAP.md").write_text("## FM-001 — Primary journey\n- **User:** [role/persona]\n")
+            subprocess.run(["git","commit","-qam","docs: placeholder map"],cwd=root,check=True)
+            errors=gates.validate_verification("T-1",state,config,root)
+            self.assertTrue(any("placeholder" in e for e in errors),errors)
+
     # --- fixtures ---
 
     def v51_config(self):
@@ -117,7 +157,7 @@ class V51GateTests(unittest.TestCase):
         def write(rel,text):
             path=root/rel; path.parent.mkdir(parents=True,exist_ok=True); path.write_text(text,encoding="utf-8")
         git("init"); git("config","user.name","Gate Test"); git("config","user.email","gate@example.test")
-        write(".gitignore","artifacts/\ndocs/features/*/verification.json\n")
+        write(".gitignore","artifacts/\nhome/\ndocs/features/*/verification.json\n")
         write("app.txt","v1\n")
         git("add","."); git("commit","-m","chore: base")
         base=git("rev-parse","HEAD")
@@ -133,8 +173,15 @@ class V51GateTests(unittest.TestCase):
         failures,logs=gates.run_configured_commands("verify_commands",config,"T-1",root)
         self.assertEqual(failures,[])
         state={"ticket_base_revision":base,"verification_run":{"revision":current,"log_paths":logs}}
-        gates.register_session(state,"builder","anthropic","claude-sonnet-5-5","builder-1","claude_session_start","startup")
-        gates.register_session(state,"reviewer","anthropic","claude-sonnet-5-5","reviewer-1","claude_session_start","startup")
+        home=root/"home"
+        patcher=mock.patch.dict(os.environ,{"HOME":str(home)}); patcher.start(); self.addCleanup(patcher.stop)
+        transcripts={}
+        for sid in ("builder-1","reviewer-1"):
+            transcripts[sid]=home/".claude/projects/demo"/f"{sid}.jsonl"
+            transcripts[sid].parent.mkdir(parents=True,exist_ok=True)
+            transcripts[sid].write_text('{"type":"user"}\n',encoding="utf-8")
+        gates.register_session(state,"builder","anthropic","claude-sonnet-5-5","builder-1","claude_session_start","startup",str(transcripts["builder-1"]))
+        gates.register_session(state,"reviewer","anthropic","claude-sonnet-5-5","reviewer-1","claude_session_start","startup",str(transcripts["reviewer-1"]))
         write("artifacts/verification/T-1/user-flow.log","journey passed\n")
         diff=gates.diff_hash(root,base)
         write("artifacts/reviews/T-1/review.md",f"Verdict: approved\nHEAD {current}\nDiff {diff}\nSession reviewer-1\n")
