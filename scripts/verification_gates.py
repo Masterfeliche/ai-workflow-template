@@ -98,6 +98,9 @@ def validate_verification(ticket,state,config,root="."):
         elif rec.get("provider")==builder.get("provider"): errors.append("High reviewer must use a different model provider")
     current=head(root)
     if not current or manifest.get("reviewed_revision")!=current: errors.append("Reviewer HEAD must equal current full Git HEAD")
+    worktree=git(root,"status","--porcelain","--untracked-files=all")
+    if worktree.returncode or worktree.stdout.strip():
+        errors.append("Tracked working tree must be clean before grading; commit code and ticket SSOT changes first (verification artifacts/state are gitignored)")
     run=state.get("verification_run") or {}
     if not current or run.get("revision")!=current: errors.append("Run /verify against current HEAD before approving")
     recorded=set(run.get("log_paths") or []); logs=manifest.get("command_logs")

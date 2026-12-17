@@ -3,3 +3,9 @@
 __pycache__/
 *.pyc
 .env
+
+# Generated verification evidence and manifests (kept outside reviewed source diff)
+artifacts/verification/
+artifacts/reviews/
+docs/features/*/verification.json
+docs/features/*/learning.json
