@@ -65,6 +65,9 @@ def record_correction(state,summary,base):
           "recorded_at":datetime.now(timezone.utc).isoformat()}
     rows.append(item); return item
 
+def record_human_correction(state,summary,base_revision):
+    return record_correction(state,summary,base_revision)
+
 def validate_verification(ticket,state,config,root="."):
     errors=[]; root=Path(root)
     path=render(cfg(config,"verification","manifest",default="docs/features/{{ticket_id}}/verification.json"),ticket)
