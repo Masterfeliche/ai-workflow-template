@@ -669,6 +669,13 @@ def check_verification_evidence(ticket, state=None):
             f"No user-level proof found under {evidence_dir}; add screenshots/video, "
             "user-flow command output, or verify-session.md"
         )
+    artifact_field = field_body(document, "User-Level Evidence Artifacts") or ""
+    artifact_refs = {
+        str(item.relative_to(evidence_dir)).replace("\\", "/")
+        for item in candidates
+    }
+    if candidates and not any(ref.lower() in artifact_field.lower() for ref in artifact_refs):
+        missing.append("User-Level Evidence Artifacts must reference an actual file under the ticket evidence directory")
 
     if not isinstance(state, dict):
         missing.append("No workflow state was supplied for independent reviewer verification")
@@ -820,6 +827,23 @@ def check_learning_evidence(ticket, state=None, require_source_references=None):
             missing.append("Green run must pass after the correction is restored")
         if red.get("worktree_sha256") == green.get("worktree_sha256"):
             missing.append("Red and green runs must cover different working-tree states")
+        correction_field = field_body(document, "Human Corrections") or ""
+        for correction in corrections:
+            summary = str(correction.get("summary", "")).strip()
+            if not summary or summary.lower() not in correction_field.lower():
+                missing.append("Learning section must document every recorded human correction")
+        test_field = field_body(document, "Regression Test") or ""
+        if test.get("path", "").lower() not in test_field.lower():
+            missing.append("Regression Test field must reference the registered deterministic test path")
+        red_field = field_body(document, "Red Run Artifact") or ""
+        green_field = field_body(document, "Green Run Artifact") or ""
+        for label, field, run in [
+            ("Red Run Artifact", red_field, red),
+            ("Green Run Artifact", green_field, green)
+        ]:
+            log_ref = str(run.get("log_path", "")).lower()
+            if not log_ref or log_ref not in field.lower():
+                missing.append(f"{label} must reference its captured log file")
         for stage, run in [("red", red), ("green", green)]:
             if run.get("test_path") != (test or {}).get("path"):
                 missing.append(f"{stage.capitalize()} run does not target the registered regression test")
