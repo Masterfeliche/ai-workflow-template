@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Feature workflow state and evidence gates (v5.1).
 
-Normal: 7 phases, one human gate (plan); independent VERIFY and conditional LEARN.
+Normal: 7 phases, human gates plan and (optionally) verify; independent VERIFY and conditional LEARN.
 High-risk: 7 phases, five human gates including VERIFY.
 Token-lean: short SSOTs, stdlib-only state machine, evidence-first transitions.
 
@@ -170,6 +170,10 @@ EVIDENCE_HEADINGS_V4 = {
 RISK_TIERS = ("normal", "high")
 
 # --- Tier-aware helpers ---
+
+def is_v51():
+    """v5.1 evidence rules apply only to v5.1 configs; older configs keep v5 behaviour."""
+    return str(config_value(CONFIG, "version", default="")) == "5.1.0"
 
 def phases_for(tier):
     return PHASES_HIGH if tier == "high" else PHASES_NORMAL
@@ -346,6 +350,87 @@ def git_worktree_fingerprint():
         else:
             material.append(changed_path + ":<missing-or-non-file>")
     return hashlib.sha256("\n".join(material).encode("utf-8")).hexdigest()
+
+# --- Claude session identity ---
+#
+# scripts/claude-session-start.py (a SessionStart hook) exports the session ID and
+# transcript path. Normal-tier graders and regression-test authors must run in a
+# Claude session that never ran builder commands for the ticket. The identity is
+# self-reported: this stops accidental or casual self-review, not deliberate forgery.
+
+BUILDER_COMMANDS = {"start", "next-subtask", "complete-subtask"}
+
+
+def current_claude_session():
+    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
+    if not session_id:
+        return None
+    return {
+        "session_id": session_id,
+        "transcript_path": os.environ.get("CLAUDE_CODE_TRANSCRIPT_PATH", "").strip(),
+    }
+
+
+def transcript_problem(session_id, transcript_path):
+    """Why the transcript does not belong to this Claude session, or None."""
+    if not transcript_path:
+        return "Session transcript path missing; enable the SessionStart hook and start a new session"
+    path = Path(transcript_path).expanduser().resolve()
+    projects = (Path.home() / ".claude" / "projects").resolve()
+    if not is_within(path, projects):
+        return f"Transcript is not under {projects}: {path}"
+    if path.stem != session_id:
+        return f"Transcript {path.name} does not belong to session {session_id}"
+    if not path.is_file() or path.stat().st_size == 0:
+        return f"Transcript for session {session_id} does not exist yet; send a message first"
+    return None
+
+
+def claude_session_required():
+    return flag_enabled("verification", "require_claude_session", default=True)
+
+
+def remember_builder_session():
+    """Record the Claude session that ran a builder command for the active ticket."""
+    session = current_claude_session()
+    if session is None:
+        return
+    state = load_state()
+    if not state.get("ticket_id"):
+        return
+    sessions = state.setdefault("builder_sessions", [])
+    if session["session_id"] not in sessions:
+        sessions.append(session["session_id"])
+        save_state(state)
+
+
+def independent_session_problem(state, session_id, transcript_path):
+    """Why this session cannot grade or author tests for the ticket, or None."""
+    if not session_id:
+        return ("No Claude session identity recorded; enable the SessionStart hook "
+                "(.claude/settings.json) and run this from a fresh Claude Code session")
+    if session_id in (state.get("builder_sessions") or []):
+        return "This Claude session ran builder commands for the ticket; use a fresh session"
+    return transcript_problem(session_id, transcript_path)
+
+
+def capture_independent_session(state, role):
+    """Identity fields for a normal-tier grader or test author; raises if not independent."""
+    if not claude_session_required():
+        return {}
+    session = current_claude_session() or {}
+    problem = independent_session_problem(state, session.get("session_id"), session.get("transcript_path"))
+    if problem:
+        raise ValueError(f"Cannot record the {role}: {problem}")
+    return {"claude_session_id": session["session_id"], "claude_transcript_path": session["transcript_path"]}
+
+
+def recorded_session_problem(state, record, role):
+    if not claude_session_required():
+        return []
+    problem = independent_session_problem(
+        state, record.get("claude_session_id"), record.get("claude_transcript_path"))
+    return [f"{role}: {problem}"] if problem else []
 
 # --- Document parsing ---
 
@@ -595,6 +680,80 @@ RUNTIME_LABELS = {
     "high": "Runtime / UI Artifact (curl trace, console/network check, or screenshot path)",
 }
 
+PLACEHOLDER_CELL = re.compile(r"^(\[[^\]]*\]|\{\{.*\}\}|todo|tbd)$", re.I)
+
+
+def feature_map_section(feature_map):
+    """Text of the '## User-facing Features' section, or None when it is missing."""
+    match = re.search(r"^##\s+User-facing Features\s*$", feature_map, re.I | re.M)
+    if not match:
+        return None
+    return re.split(r"(?m)^##\s", feature_map[match.end():], maxsplit=1)[0]
+
+
+def feature_map_flow_names(feature_map):
+    """First-column names of the User-facing Features table."""
+    section = feature_map_section(feature_map) or ""
+    table = [line.strip() for line in section.splitlines() if line.strip().startswith("|")]
+    names = []
+    for row in table[2:]:
+        first = row.strip("|").split("|")[0].strip()
+        if first:
+            names.append(first)
+    return names
+
+
+def covered_flows(field_text):
+    """Flow names listed in the SSOT 'Feature Map Flows Covered' field (lines or comma lists)."""
+    names = []
+    for line in (field_text or "").splitlines():
+        line = line.strip().lstrip("-*").strip().strip("`").strip()
+        if not line:
+            continue
+        names.extend(part.strip().strip("`").strip() for part in line.split(",") if part.strip())
+    return names
+
+
+def covered_flow_problems(document, feature_map, evidence_dir):
+    """Covered flows must be real Feature Map rows and must appear in the written proof."""
+    listed = covered_flows(field_body(document, "Feature Map Flows Covered"))
+    if not listed:
+        return []
+    known = {name.lower(): name for name in feature_map_flow_names(feature_map)}
+    proof_text = ""
+    if evidence_dir.is_dir():
+        for item in sorted(evidence_dir.rglob("*")):
+            if item.is_file() and (item.suffix.lower() == ".md" or item.name == "verify-session.log"):
+                proof_text += item.read_text(encoding="utf-8", errors="replace").lower() + "\n"
+    problems = []
+    for name in listed:
+        if name.lower() not in known:
+            problems.append(f"Feature Map Flows Covered lists '{name}', which is not a row in the Feature Map")
+        elif name.lower() not in proof_text:
+            problems.append(
+                f"No proof mentions covered flow '{name}'; describe it in verify-session.md or the review report")
+    return problems
+
+
+def feature_map_problems(feature_map):
+    """The User-facing Features section must list real rows, not template placeholders."""
+    section = feature_map_section(feature_map)
+    if section is None:
+        return ["Feature Map must contain a '## User-facing Features' section"]
+    table = [line.strip() for line in section.splitlines() if line.strip().startswith("|")]
+    if not table:
+        return ["Feature Map user-facing feature inventory is empty"] if is_placeholder(section) else []
+    rows = table[2:]  # skip the header and separator lines
+    if not rows:
+        return ["Feature Map user-facing feature table has no rows"]
+    problems = []
+    for row in rows:
+        cells = [cell.strip() for cell in row.strip("|").split("|")]
+        if any(not cell or PLACEHOLDER_CELL.match(cell) for cell in cells):
+            problems.append(f"Feature Map row has empty or [placeholder] cells: {row}")
+    return problems
+
+
 def check_verification_config(ticket):
     missing = []
     if not flag_enabled("checks", "enabled", default=False):
@@ -614,22 +773,33 @@ def check_verification_config(ticket):
         if not map_path.is_file():
             missing.append(f"Feature Map does not exist: {map_value}")
         else:
-            feature_map = map_path.read_text(encoding="utf-8")
-            match = re.search(r"^##\s+User-facing Features\s*$", feature_map, re.I | re.M)
-            if not match:
-                missing.append("Feature Map must contain a '## User-facing Features' section")
-            elif is_placeholder(feature_map[match.end():]):
-                missing.append("Feature Map user-facing feature inventory is empty")
+            missing += feature_map_problems(map_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         missing.append(f"Invalid Feature Map path: {exc}")
     return missing
 
 
-def check_verification_evidence(ticket, state=None):
-    document, error = read_feature(ticket)
-    if error:
-        return [error]
-    missing = check_verification_config(ticket)
+def check_legacy_verification_evidence(document):
+    """v5.0 VERIFY: the SSOT fields only (no Feature Map, proof files or reviewer record)."""
+    missing = []
+    tier = ticket_tier(document)
+    if is_placeholder(field_body(document, "Test Commands and Results")):
+        missing.append("Verification field 'Test Commands and Results' is empty or unfilled")
+    if is_placeholder(field_body(document, RUNTIME_LABELS[tier])):
+        missing.append(f"Verification field '{RUNTIME_LABELS[tier]}' is empty or unfilled")
+    limitations = field_body(document, "Known Limitations / Unverified Items")
+    if is_placeholder(limitations) and (limitations or "").strip().lower().rstrip(".") not in {"none", "n/a"}:
+        missing.append("Verification field 'Known Limitations / Unverified Items' is empty or unfilled")
+    if tier == "high":
+        for label in ["Regression Evidence (paths, CI run or report)", "Security Verification (or N/A with rationale)"]:
+            if is_placeholder(field_body(document, label)):
+                missing.append(f"Verification field '{label}' is empty or unfilled")
+    return missing
+
+
+def check_verification_proof(ticket, document):
+    """SSOT verification fields, command logs, user-level proof and covered flows."""
+    missing = []
     tier = ticket_tier(document)
     for label in ["Test Commands and Results", "Feature Map Flows Covered", "User-Level Evidence Artifacts"]:
         if is_placeholder(field_body(document, label)):
@@ -676,6 +846,29 @@ def check_verification_evidence(ticket, state=None):
     }
     if candidates and not any(ref.lower() in artifact_field.lower() for ref in artifact_refs):
         missing.append("User-Level Evidence Artifacts must reference an actual file under the ticket evidence directory")
+    try:
+        map_path = project_path(config_value(CONFIG, "verification", "feature_map", default="docs/FEATURE_MAP.md"))
+        if map_path.is_file():
+            missing += covered_flow_problems(document, map_path.read_text(encoding="utf-8"), evidence_dir)
+    except (OSError, ValueError):
+        pass  # check_verification_config reports an unusable Feature Map path
+    return missing
+
+
+def check_verification_evidence(ticket, state=None):
+    document, error = read_feature(ticket)
+    if error:
+        return [error]
+    if not is_v51():
+        missing = check_legacy_verification_evidence(document)
+        # v5.0 normal tickets have no LEARN phase, so their ship gate also checks learning.
+        if ticket_tier(document) == "normal":
+            missing += check_learning_evidence(ticket, state)
+        return missing
+    missing = check_verification_config(ticket)
+    missing += check_verification_proof(ticket, document)
+    tier = ticket_tier(document)
+    evidence_dir = ticket_evidence_dir(ticket)
 
     if not isinstance(state, dict):
         missing.append("No workflow state was supplied for independent reviewer verification")
@@ -687,6 +880,8 @@ def check_verification_evidence(ticket, state=None):
     reviewer_nonce = review.get("reviewer_session_nonce")
     if not reviewer_nonce or reviewer_nonce == state.get("builder_session_nonce"):
         missing.append("Reviewer session nonce must differ from the builder session nonce")
+    if tier == "normal":
+        missing += recorded_session_problem(state, review, "Independent review")
     if review.get("verdict") != "pass":
         missing.append("Independent review verdict must be 'pass' before VERIFY can pass")
     if review.get("reviewed_revision") != git_head_full():
@@ -749,7 +944,25 @@ def check_diff_hygiene(base_rev):
         return [f"Could not read the subtask diff for hygiene checks: {exc}"]
     return hygiene_issues(result.stdout)
 
-def run_configured_checks(command_key, ticket=None):
+def run_legacy_checks(command_key):
+    """v5.0 runner: optional checks from the repo root, no evidence logs."""
+    if not flag_enabled("checks", "enabled", default=False):
+        return []
+    failures = []
+    for command in config_value(CONFIG, "checks", command_key, default=[]) or []:
+        print(f"Running: {command}", file=sys.stderr)
+        result = subprocess.run(command, shell=True, cwd=project_root(), capture_output=True, text=True)
+        if result.returncode != 0:
+            tail = "\n".join((result.stdout + "\n" + result.stderr).strip().splitlines()[-12:])
+            failures.append(f"Check failed (exit {result.returncode}): {command}\n{tail}")
+    return failures
+
+
+def run_configured_checks(command_key, ticket=None, evidence_dir=None):
+    if not is_v51():
+        if command_key == "user_flow_commands":
+            return []
+        return run_legacy_checks(command_key)
     if not flag_enabled("checks", "enabled", default=False):
         if command_key == "subtask_commands":
             return []
@@ -760,7 +973,7 @@ def run_configured_checks(command_key, ticket=None):
     if ticket is None:
         ticket = load_state().get("ticket_id") or "unassigned"
     root = project_root()
-    evidence_dir = ticket_evidence_dir(ticket)
+    evidence_dir = Path(evidence_dir) if evidence_dir else ticket_evidence_dir(ticket)
     evidence_dir.mkdir(parents=True, exist_ok=True)
     log_path = evidence_dir / f"{command_key}.log"
     env = dict(os.environ)
@@ -794,6 +1007,11 @@ def check_learning_evidence(ticket, state=None, require_source_references=None):
         require_source_references = flag_enabled("learning", "require_source_references")
     missing = []
     tier = ticket_tier(document)
+    if tier == "normal" and not is_v51():
+        body = section_body_phase(document, "learn") or ""
+        if is_placeholder(body):
+            missing.append("Learning section is empty or unfilled (write findings or 'Nothing novel.')")
+        return missing
     if tier == "normal":
         corrections = (state or {}).get("human_corrections") or []
         if not corrections:
@@ -806,6 +1024,7 @@ def check_learning_evidence(ticket, state=None, require_source_references=None):
             return missing + ["A fresh session must register the deterministic regression test"]
         if test.get("session_nonce") == (state or {}).get("builder_session_nonce"):
             missing.append("Regression test must be authored in a fresh session, not the builder session")
+        missing += recorded_session_problem(state, test, "Regression test author")
         if "haiku" in str(test.get("model", "")).lower():
             missing.append("Haiku cannot author the correction regression test")
         try:
@@ -920,6 +1139,144 @@ def enforce_evidence_integrity(state):
         state["current_subtask"] = None
     save_state(state)
     raise ValueError(f"The {stale} evidence changed after approval. Review and approve {stale} again.")
+
+# --- Committed verification record and CI audit ---
+#
+# Local state is gitignored and editable, so VERIFY also writes a record into the
+# ticket evidence directory. The evidence directory is committed with the PR, and
+# `ci-audit` re-checks it on GitHub: proof files, report hash, review pinned to an
+# ancestor commit with no code changes since, approvals and identity fields.
+
+RECORD_NAME = "verification-record.json"
+
+
+def evidence_root():
+    return str(config_value(CONFIG, "verification", "evidence_dir",
+        default="artifacts/verification")).replace("\\", "/").strip("/")
+
+
+def repo_relative(path):
+    return Path(path).resolve().relative_to(project_root()).as_posix()
+
+
+def git_output(*args):
+    result = subprocess.run(["git", *args], cwd=str(project_root()), capture_output=True, text=True)
+    return result.returncode, result.stdout
+
+
+def uncommitted_outside_evidence():
+    """Changed or untracked paths outside the evidence directory, or None without Git."""
+    result = subprocess.run(["git", "status", "--porcelain", "-z", "--untracked-files=all"],
+        cwd=str(project_root()), capture_output=True)
+    if result.returncode != 0:
+        return None
+    paths = []
+    for entry in result.stdout.decode("utf-8", errors="replace").split("\0"):
+        if len(entry) < 4:
+            continue
+        path = entry[3:].replace("\\", "/")
+        if not path.startswith(evidence_root() + "/"):
+            paths.append(path)
+    return paths
+
+
+def write_verification_record(state, approval=None):
+    ticket = state["ticket_id"]
+    path = ticket_evidence_dir(ticket) / RECORD_NAME
+    record = read_json(path) if path.is_file() else {}
+    review = state.get("verification_review") or {}
+    record.update({
+        "ticket_id": ticket,
+        "tier": tier_of(ticket),
+        "workflow_version": config_value(CONFIG, "version"),
+        "reviewed_revision": review.get("reviewed_revision"),
+        "review": {
+            key: review.get(key) for key in (
+                "model", "verdict", "report_path", "report_sha256",
+                "reviewer_session_nonce", "claude_session_id", "recorded_at")
+        },
+        "builder_sessions": list(state.get("builder_sessions") or []),
+    })
+    if approval is None:
+        record.pop("verify_approved_at", None)
+    else:
+        record["verify_approved_at"] = approval["approved_at"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_json_write(path, record)
+
+
+def audit_ticket(ticket):
+    """Re-check a ticket's committed verification evidence (used by ci-audit)."""
+    document, error = read_feature(ticket)
+    if error:
+        return [error]
+    tier = ticket_tier(document)
+    evidence_dir = ticket_evidence_dir(ticket)
+    record_path = evidence_dir / RECORD_NAME
+    if not record_path.is_file():
+        return [f"No {repo_relative(evidence_dir)}/{RECORD_NAME} committed; record the review and commit the evidence directory"]
+    record = read_json(record_path)
+    review = record.get("review") or {}
+    problems = check_verification_proof(ticket, document)
+
+    if review.get("verdict") != "pass":
+        problems.append("Recorded review verdict is not 'pass'")
+    try:
+        report = project_path(review.get("report_path") or "")
+        if not report.is_file() or file_sha256(report) != review.get("report_sha256"):
+            problems.append("Review report is missing or changed after it was recorded")
+        elif not re.search(r"^Verdict:\s*PASS\s*$", report.read_text(encoding="utf-8"), re.I | re.M):
+            problems.append("Review report does not say 'Verdict: PASS'")
+        if not is_within(report, evidence_dir):
+            problems.append("Review report is outside the ticket evidence directory")
+    except (OSError, ValueError):
+        problems.append("Review report path is invalid")
+
+    model = str(review.get("model") or "").lower()
+    allowed_key = "high_review_models" if tier == "high" else "normal_review_models"
+    allowed = [str(item).lower() for item in config_value(CONFIG, "verification", allowed_key, default=[])]
+    blocked = [str(item).lower() for item in config_value(CONFIG, "verification", "blocked_review_models", default=["haiku"])]
+    if any(item in model for item in blocked) or model not in allowed:
+        problems.append(f"Reviewer model '{model}' is not allowed for {tier}-risk work")
+    if tier == "normal" and claude_session_required():
+        session_id = review.get("claude_session_id")
+        if not session_id:
+            problems.append("Review has no Claude session identity")
+        elif session_id in (record.get("builder_sessions") or []):
+            problems.append("Review was recorded by a builder session")
+
+    reviewed = record.get("reviewed_revision") or ""
+    code, _ = git_output("merge-base", "--is-ancestor", reviewed, "HEAD") if reviewed else (1, "")
+    if code != 0:
+        problems.append(f"Reviewed revision {reviewed[:12] or '(none)'} is not in this branch's history")
+    else:
+        _, changed = git_output("diff", "--name-only", reviewed, "HEAD")
+        allowed_prefix = repo_relative(evidence_dir) + "/"
+        ssot = feature_readme(ticket).as_posix()
+        late = [path for path in changed.splitlines()
+                if path and path != ssot and not path.startswith(allowed_prefix)]
+        if late:
+            problems.append("Files changed after the review: " + ", ".join(late[:10]))
+    if "verify" in human_gates_for(tier) and not record.get("verify_approved_at"):
+        problems.append("Human 'approve verify' is not recorded")
+    return problems
+
+
+def changed_tickets(paths):
+    features = "docs/features/"
+    evidence = evidence_root() + "/"
+    tickets = set()
+    for path in paths:
+        if path.startswith(features) and path.endswith("/README.md"):
+            name = path[len(features):-len("/README.md")]
+            if "/" not in name and name != "template":
+                tickets.add(name)
+        elif path.startswith(evidence):
+            name = path[len(evidence):].split("/", 1)[0]
+            if TICKET_PATTERN.match(name) and "/" in path[len(evidence):]:
+                tickets.add(name)
+    return sorted(tickets)
+
 
 # --- Commands ---
 
@@ -1053,7 +1410,7 @@ def cmd_approve(args, state):
         clear_orphaned_subtask(state, document)
 
     if phase == "verify":
-        config_errors = check_verification_config(ticket)
+        config_errors = check_verification_config(ticket) if is_v51() else []
         if config_errors:
             raise ValueError("Verification configuration is incomplete:\n" + "\n".join(f"- {item}" for item in config_errors))
         failures = run_configured_checks("verify_commands", ticket)
@@ -1061,7 +1418,7 @@ def cmd_approve(args, state):
         if failures:
             raise ValueError("Cannot approve 'verify'; configured checks failed:\n" + "\n".join(f"- {item}" for item in failures))
 
-    if phase == "learn" and tier == "normal" and not (state.get("human_corrections") or []):
+    if phase == "learn" and tier == "normal" and is_v51() and not (state.get("human_corrections") or []):
         state["learning_status"] = "skipped_no_human_corrections"
         state.setdefault("approvals", {})["learn"] = {
             "approved_at": utc_now(),
@@ -1097,6 +1454,8 @@ def cmd_approve(args, state):
         state["learning_status"] = "verified"
     state["phase"] = trans[phase]
     save_state(state)
+    if phase == "verify" and is_v51() and state.get("verification_review"):
+        write_verification_record(state, approval)
     print(f"{phase.capitalize()} approved. Current phase: {state['phase']}.")
 
 def clear_orphaned_subtask(state, document):
@@ -1163,6 +1522,9 @@ def cmd_verify(args, state):
     require_ticket(state)
     require_phase(state, "verify")
     ticket = state["ticket_id"]
+    if not is_v51():
+        print("Fill the Verification section, then `approve verify`.")
+        return
     config_errors = check_verification_config(ticket)
     if config_errors:
         raise ValueError("Verification configuration is incomplete:\n" + "\n".join(f"- {item}" for item in config_errors))
@@ -1191,7 +1553,7 @@ def cmd_advance(args, state):
                 state = load_state()
                 moved = True
                 continue
-            if phase == "learn" and tier == "normal" and not (state.get("human_corrections") or []):
+            if phase == "learn" and tier == "normal" and is_v51() and not (state.get("human_corrections") or []):
                 cmd_approve([phase], state)
                 state = load_state()
                 moved = True
@@ -1279,7 +1641,15 @@ def cmd_record_review(args, state):
         raise ValueError(f"Reviewer report must include 'Verdict: {expected_verdict}'")
     if not is_within(report, evidence_dir):
         raise ValueError("Reviewer report must be inside the ticket verification evidence directory")
+    dirty = uncommitted_outside_evidence()
+    if dirty is None:
+        raise ValueError("record-review needs a Git repository so the review can be pinned to a commit")
+    if dirty:
+        raise ValueError("Commit the work before recording the review (only the evidence directory may be uncommitted): "
+                         + ", ".join(dirty[:10]))
+    identity = capture_independent_session(state, "review") if tier == "normal" else {}
     state["verification_review"] = {
+        **identity,
         "reviewer_session_nonce": nonce,
         "model": model,
         "verdict": verdict,
@@ -1290,7 +1660,9 @@ def cmd_record_review(args, state):
         "recorded_at": utc_now(),
     }
     save_state(state)
+    write_verification_record(state)
     print(f"Independent review recorded: {verdict} ({model}).")
+    print(f"Commit {repo_relative(evidence_dir)}/ with the PR so CI can audit it.")
 
 
 def cmd_record_correction(args, state):
@@ -1311,6 +1683,9 @@ def cmd_record_correction(args, state):
     state["learning_status"] = "required"
     if previous_phase in {"verify", "learn"}:
         state["verification_review"] = None
+        stale_record = ticket_evidence_dir(state["ticket_id"]) / RECORD_NAME
+        if stale_record.is_file():
+            stale_record.unlink()
         approvals = state.setdefault("approvals", {})
         approvals.pop("verify", None)
         approvals.pop("learn", None)
@@ -1333,7 +1708,9 @@ def cmd_record_learning_test(args, state):
     path = project_path(path_value)
     if not path.is_file():
         raise ValueError(f"Regression test does not exist: {path_value}")
+    identity = capture_independent_session(state, "regression test author")
     state["learning_test"] = {
+        **identity,
         "session_nonce": nonce,
         "model": model.lower(),
         "path": path.relative_to(project_root()).as_posix(),
@@ -1394,6 +1771,48 @@ def cmd_run_learning_check(args, state):
     print(f"{stage.upper()} run captured (exit {result.returncode}): {log_path}")
 
 
+def cmd_ci_audit(args, state):
+    usage = "Usage: ai-feature.py ci-audit [--base <git-ref>] [--skip-checks]"
+    base = None
+    skip_checks = False
+    rest = list(args)
+    while rest:
+        item = rest.pop(0)
+        if item == "--base" and rest:
+            base = rest.pop(0)
+        elif item == "--skip-checks":
+            skip_checks = True
+        else:
+            raise ValueError(usage)
+    if not is_v51():
+        print("ci-audit applies to v5.1 configs; nothing to audit.")
+        return
+    if base is None:
+        base = "origin/" + (os.environ.get("GITHUB_BASE_REF") or "main")
+    code, output = git_output("diff", "--name-only", f"{base}...HEAD")
+    if code != 0:
+        raise ValueError(f"Cannot diff against {base}; fetch full history (actions/checkout fetch-depth: 0)")
+    paths = [line for line in output.splitlines() if line]
+    tickets = changed_tickets(paths)
+    if not tickets:
+        if flag_enabled("verification", "ci_require_ticket", default=False) and paths:
+            raise ValueError("This change has no workflow ticket; ci_require_ticket is enabled")
+        print("No workflow tickets changed; nothing to audit.")
+        return
+    problems = []
+    for ticket in tickets:
+        problems += [f"{ticket}: {item}" for item in audit_ticket(ticket)]
+    if not skip_checks:
+        # Fresh run on CI; logs go to a scratch directory so they never mix with committed evidence.
+        scratch = tempfile.mkdtemp(prefix="ai-workflow-ci-")
+        problems += run_configured_checks("verify_commands", "ci-audit", scratch)
+        problems += run_configured_checks("user_flow_commands", "ci-audit", scratch)
+        print(f"CI check logs: {scratch}")
+    if problems:
+        raise ValueError("Verification audit failed:\n" + "\n".join(f"- {item}" for item in problems))
+    print("Verification audit passed for: " + ", ".join(tickets))
+
+
 def cmd_reset(args, state):
     if ACTIVE_FILE.exists():
         ACTIVE_FILE.unlink()
@@ -1415,6 +1834,9 @@ def validate_config():
             errors.append("checks.verify_commands must contain at least one command")
         if not isinstance(config_value(CONFIG, "checks", "user_flow_commands", default=None), list):
             errors.append("checks.user_flow_commands must be a list (use [] when not applicable)")
+        normal_gates = config_value(CONFIG, "workflow", "human_gates_normal", default=["plan"])
+        if not isinstance(normal_gates, list) or "plan" not in normal_gates or not set(normal_gates) <= {"plan", "verify"}:
+            errors.append("workflow.human_gates_normal must be [plan] or [plan, verify]")
         for key in ["normal_review_models", "high_review_models", "blocked_review_models"]:
             values = config_value(CONFIG, "verification", key, default=None)
             if not isinstance(values, list) or not values:
@@ -1445,6 +1867,7 @@ COMMANDS = {
     "record-correction": cmd_record_correction,
     "record-learning-test": cmd_record_learning_test,
     "run-learning-check": cmd_run_learning_check,
+    "ci-audit": cmd_ci_audit,
     "reset": cmd_reset,
 }
 
@@ -1460,6 +1883,8 @@ def main():
             raise ValueError(f"Unknown command: {command}. Commands: {', '.join(COMMANDS)}")
         state = load_state()
         COMMANDS[command](args, state)
+        if command in BUILDER_COMMANDS:
+            remember_builder_session()
         return 0
     except (ValueError, OSError, json.JSONDecodeError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

@@ -9,7 +9,7 @@ Trigger this whenever a human corrects the agent's implementation or behavior. D
 
 1. Before applying the correction, record it:
    `python scripts/ai-feature.py record-correction "brief, specific correction"`
-2. After VERIFY, enter LEARN. Start a genuinely fresh Claude session. It must author the test without copying the builder's implementation or relying on its reasoning.
+2. After VERIFY, enter LEARN. Start a genuinely fresh Claude session (the CLI rejects a session that ran builder commands). It must author the test without copying the builder's implementation or relying on its reasoning.
 3. The fresh author writes a deterministic E2E/user-flow regression test that asserts the user's expected outcome, then registers it:
    `python scripts/ai-feature.py record-learning-test <fresh-nonce> <sonnet|opus> path/to/regression_test`
 4. Reproduce the old bug deliberately in a safe local/test environment. Run only that regression test:

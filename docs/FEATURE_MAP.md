@@ -21,3 +21,4 @@ Read this file only when a ticket enters VERIFY. Keep rows focused on observable
 - For browser applications, add real Playwright flows and save screenshots/video under the ticket evidence directory.
 - For CLI/API-only work, save repeatable command output or a concise `verify-session.md`.
 - Add new user-visible features here when their behavior or entry points change.
+- Tickets list covered flows by the Feature column name, and the proof (`verify-session.md` or the review report) must mention each one.

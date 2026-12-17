@@ -5,7 +5,7 @@ Version: 5.1.0 — token-lean, verification-first.
 ## Lifecycle
 
 **Normal:** IDLE → ANALYSIS → DESIGN → PLAN → EXECUTE → VERIFY → LEARN → FINAL.
-Human gate: **plan** only. VERIFY needs proof + a fresh grader; LEARN skips if no human correction.
+Human gates: **plan** and **verify** (verify can be dropped in .ai-workflow.yaml). VERIFY needs proof + a fresh grader; LEARN skips if no human correction.
 **High:** same phases. Human gates: analysis, design, plan, execute, verify. VERIFY needs proof + cross-model grade.
 
 ## Rules
@@ -24,6 +24,7 @@ Human gate: **plan** only. VERIFY needs proof + a fresh grader; LEARN skips if n
 ```
 python scripts/ai-feature.py start <ID> --tier normal|high
 python scripts/ai-feature.py status|advance|verify|finalize
+python scripts/ai-feature.py ci-audit [--base origin/main]   # what the PR check runs
 python scripts/ai-feature.py approve <phase>
 python scripts/ai-feature.py record-review <nonce> <model> <pass|changes_requested> <report>
 python scripts/ai-feature.py record-correction "<correction>"

@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -24,7 +25,7 @@ class ConfigTests(unittest.TestCase):
         config = feature.load_config()
         self.assertEqual(config["version"], "5.1.0")
         self.assertEqual(config["workflow"]["phases"], ["analysis", "design", "plan", "execute", "verify", "learn", "final"])
-        self.assertEqual(config["workflow"]["human_gates_normal"], ["plan"])
+        self.assertEqual(config["workflow"]["human_gates_normal"], ["plan", "verify"])
         self.assertTrue(config["checks"]["enabled"])
         self.assertEqual(config["workflow"]["phases_high"], ["analysis", "design", "plan", "execute", "verify", "learn", "final"])
 
@@ -346,21 +347,35 @@ class LeanModeTests(unittest.TestCase):
         reuse = self.LEAN + "**Design Classification:**\nExisting Design Reuse\n**Rationale:**\nColumns exist.\n"
         self.assertEqual(self.with_document(reuse, lambda: feature.check_design_evidence("C-1")), [])
 
-    def test_normal_tickets_have_only_plan_as_human_gate(self):
+    def test_normal_tickets_keep_plan_and_verify_as_human_gates(self):
         def human(tier):
             return set(feature.phase_order_for(tier)) - feature.auto_close_gates(tier)
 
-        self.assertEqual(human("normal"), {"plan"})
-        self.assertIn("verify", feature.auto_close_gates("normal"))
+        self.assertEqual(human("normal"), {"plan", "verify"})
         self.assertIn("learn", feature.auto_close_gates("normal"))
         self.assertEqual(human("high"), {"analysis", "design", "plan", "execute", "verify"})
 
-    def test_advance_auto_closes_verify_and_learn_for_normal(self):
-        self.assertEqual(
-            feature.auto_close_gates("normal"),
-            {"analysis", "design", "execute", "verify", "learn"}
-        )
-        self.assertNotIn("verify", feature.human_gates_for("normal"))
+    def test_normal_verify_gate_can_be_dropped(self):
+        saved = feature.HUMAN_GATES_NORMAL
+        try:
+            feature.HUMAN_GATES_NORMAL = {"plan"}
+            self.assertEqual(
+                feature.auto_close_gates("normal"),
+                {"analysis", "design", "execute", "verify", "learn"}
+            )
+        finally:
+            feature.HUMAN_GATES_NORMAL = saved
+
+    def test_config_rejects_normal_gates_without_plan(self):
+        saved = feature.CONFIG
+        try:
+            workflow = dict(saved["workflow"], human_gates_normal=["verify"])
+            feature.CONFIG = dict(saved, workflow=workflow)
+            self.assertFalse(feature.validate_config())
+            workflow["human_gates_normal"] = ["plan"]
+            self.assertTrue(feature.validate_config())
+        finally:
+            feature.CONFIG = saved
 
     def test_a_recorded_commit_satisfies_the_sha_rule_and_mutation_follows_the_tier(self):
         state = {"completed_subtasks": ["SUB-1.1"], "current_subtask": None, "subtask_commits": {"SUB-1.1": "abc1234"}}
@@ -422,6 +437,39 @@ class LeanModeTests(unittest.TestCase):
         missing = self.with_document(document, lambda: feature.check_analysis_evidence("C-1"))
         self.assertTrue(any("Invariants" in item for item in missing))
 
+    def test_feature_map_rejects_empty_and_placeholder_rows(self):
+        header = "# Feature Map\n\n## User-facing Features\n| Action | Outcome |\n|---|---|\n"
+        self.assertEqual(feature.feature_map_problems(header + "| Log in | Dashboard loads |\n"), [])
+        self.assertTrue(any("no rows" in item for item in feature.feature_map_problems(header)))
+        for row in ["| [action] | Dashboard loads |", "| Log in | {{outcome}} |", "| Log in | |", "| Log in | TBD |"]:
+            with self.subTest(row=row):
+                problems = feature.feature_map_problems(header + row + "\n\n## Verification Rules\n- keep rows real\n")
+                self.assertTrue(any("placeholder" in item for item in problems), problems)
+        self.assertTrue(feature.feature_map_problems("# Feature Map\n\n## Other\n"))
+        self.assertEqual(feature.feature_map_problems("## User-facing Features\n- Log in: dashboard loads\n"), [])
+        shipped = (ROOT / "docs" / "FEATURE_MAP.md").read_text(encoding="utf-8")
+        self.assertEqual(feature.feature_map_problems(shipped), [])
+
+    def test_covered_flows_must_exist_and_appear_in_proof(self):
+        feature_map = (
+            "## User-facing Features\n| Feature | Outcome |\n|---|---|\n"
+            "| Log in | Dashboard loads |\n| Export invoices | CSV downloads |\n"
+        )
+        self.assertEqual(feature.feature_map_flow_names(feature_map), ["Log in", "Export invoices"])
+        self.assertEqual(feature.covered_flows("- Log in\n- `Export invoices`"), ["Log in", "Export invoices"])
+        self.assertEqual(feature.covered_flows("Log in, Export invoices"), ["Log in", "Export invoices"])
+        document = "**Feature Map Flows Covered:**\n- Log in\n- Export invoices\n**Runtime Check:**\nok\n"
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = Path(directory)
+            (evidence / "verify-session.md").write_text("Log in: dashboard loaded.\n", encoding="utf-8")
+            problems = feature.covered_flow_problems(document, feature_map, evidence)
+            self.assertEqual(len(problems), 1)
+            self.assertIn("Export invoices", problems[0])
+            (evidence / "review.md").write_text("Verdict: PASS\nExport invoices: CSV opened.\n", encoding="utf-8")
+            self.assertEqual(feature.covered_flow_problems(document, feature_map, evidence), [])
+            renamed = document.replace("Export invoices", "Export bills")
+            self.assertTrue(any("not a row" in item for item in feature.covered_flow_problems(renamed, feature_map, evidence)))
+
     def test_verification_requires_config_and_independent_user_proof(self):
         self.assertEqual(feature.check_verification_config("C-1"), [])
 
@@ -429,15 +477,22 @@ class LeanModeTests(unittest.TestCase):
             root = Path(directory)
             (root / "docs").mkdir(parents=True)
             (root / "docs" / "FEATURE_MAP.md").write_text(
-                "# Feature Map\n\n## User-facing Features\n| Action | Outcome |\n|---|---|\n",
+                "# Feature Map\n\n## User-facing Features\n| Action | Outcome |\n|---|---|\n"
+                "| Start a feature | SSOT is created |\n",
                 encoding="utf-8"
             )
             evidence = root / "artifacts" / "verification" / "C-1"
             evidence.mkdir(parents=True)
             (evidence / "verify_commands.log").write_text("unit checks passed", encoding="utf-8")
             (evidence / "user_flow_commands.log").write_text("CLI journey passed", encoding="utf-8")
+            home = root / "home"
+            transcript = home / ".claude" / "projects" / "-repo" / "reviewer-session.jsonl"
+            transcript.parent.mkdir(parents=True)
+            transcript.write_text('{"type":"user"}\n', encoding="utf-8")
+            saved_home = os.environ.get("HOME")
+            os.environ["HOME"] = str(home)
             (evidence / "verify-session.md").write_text(
-                "Started a feature, checked status, expected and actual output matched.",
+                "Start a feature: ran start, checked status, expected and actual output matched.",
                 encoding="utf-8"
             )
             report = evidence / "review.md"
@@ -452,7 +507,7 @@ class LeanModeTests(unittest.TestCase):
                 "**Risk Tier:** normal\n"
                 "## Verify\n"
                 "**Test Commands and Results:**\nunit checks passed\n"
-                "**Feature Map Flows Covered:**\nStart and status\n"
+                "**Feature Map Flows Covered:**\n- Start a feature\n"
                 "**Runtime Check:**\nCLI output matched expectations\n"
                 "**User-Level Evidence Artifacts:**\nartifacts/verification/C-1/verify-session.md\n"
                 "**Known Limitations / Unverified Items:**\nNone.\n"
@@ -481,6 +536,8 @@ class LeanModeTests(unittest.TestCase):
                     "builder_session_nonce": "builder-session",
                     "verification_review": {
                         "reviewer_session_nonce": "fresh-reviewer",
+                        "claude_session_id": "reviewer-session",
+                        "claude_transcript_path": str(transcript),
                         "verdict": "pass",
                         "reviewed_revision": "abc1234",
                         "reviewed_worktree_sha256": "worktree-1",
@@ -490,6 +547,22 @@ class LeanModeTests(unittest.TestCase):
                     }
                 }
                 self.assertEqual(feature.check_verification_evidence("C-1", state), [])
+
+                feature.read_feature = lambda ticket: (document.replace("- Start a feature", "Log in"), None)
+                unknown = feature.check_verification_evidence("C-1", state)
+                self.assertTrue(any("not a row in the Feature Map" in item for item in unknown), unknown)
+                feature.read_feature = lambda ticket: (document, None)
+
+                state["builder_sessions"] = ["reviewer-session"]
+                self_review = feature.check_verification_evidence("C-1", state)
+                self.assertTrue(any("ran builder commands" in item for item in self_review))
+                state["builder_sessions"] = ["builder-session"]
+                anonymous = dict(state["verification_review"], claude_session_id=None)
+                missing_identity = feature.check_verification_evidence("C-1", dict(state, verification_review=anonymous))
+                self.assertTrue(any("No Claude session identity" in item for item in missing_identity))
+                forged = dict(state["verification_review"], claude_session_id="other-session")
+                forged_identity = feature.check_verification_evidence("C-1", dict(state, verification_review=forged))
+                self.assertTrue(any("does not belong" in item for item in forged_identity))
                 (evidence / "verify-session.md").unlink()
                 (evidence / "user_flow_commands.log").unlink()
                 missing_proof = feature.check_verification_evidence("C-1", state)
@@ -500,6 +573,10 @@ class LeanModeTests(unittest.TestCase):
                     feature.ticket_evidence_dir, feature.git_head_full,
                     feature.git_worktree_fingerprint
                 ) = saved
+                if saved_home is None:
+                    os.environ.pop("HOME", None)
+                else:
+                    os.environ["HOME"] = saved_home
 
 class DeterministicCheckTests(unittest.TestCase):
     DIFF = (

@@ -4,7 +4,8 @@ version: "5.1.0"
 workflow:
   phases: [analysis, design, plan, execute, verify, learn, final]
   phases_high: [analysis, design, plan, execute, verify, learn, final]
-  human_gates_normal: [plan]
+  # Normal tier: plan is required; keep verify for a human sign-off on proof (drop it to auto-close VERIFY).
+  human_gates_normal: [plan, verify]
   human_gates_high: [analysis, design, plan, execute, verify]
   human_approval_for_high_risk: true
 
@@ -51,6 +52,11 @@ verification:
   normal_review_models: [sonnet, opus]
   high_review_models: [codex]
   blocked_review_models: [haiku]
+  # Normal-tier graders and LEARN test authors must be a Claude session that never ran
+  # start/next-subtask/complete-subtask (needs the SessionStart hook in .claude/settings.json).
+  require_claude_session: true
+  # ci-audit: fail PRs that change files without any workflow ticket.
+  ci_require_ticket: false
 
 learning:
   require_source_references: true
