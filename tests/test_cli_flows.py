@@ -1,5 +1,6 @@
 """User-facing CLI journey tests used by the v5.1 VERIFY gate."""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -36,13 +37,23 @@ class CliJourneyTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def run_cli(self, *args):
+    def run_cli(self, *args, session=None):
+        env = dict(os.environ)
+        for key in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_TRANSCRIPT_PATH"):
+            env.pop(key, None)
+        if session:
+            home = self.project / "home"
+            transcript = home / ".claude" / "projects" / "-project" / f"{session}.jsonl"
+            transcript.parent.mkdir(parents=True, exist_ok=True)
+            transcript.write_text('{"type":"user"}\n', encoding="utf-8")
+            env.update(HOME=str(home), CLAUDE_CODE_SESSION_ID=session, CLAUDE_CODE_TRANSCRIPT_PATH=str(transcript))
         return subprocess.run(
             [sys.executable, str(self.project / "scripts" / "ai-feature.py"), *args],
             cwd=str(self.project),
             capture_output=True,
             text=True,
-            check=False
+            check=False,
+            env=env
         )
 
     def test_start_and_status_journey(self):
@@ -100,6 +111,64 @@ class CliJourneyTests(unittest.TestCase):
         self.assertNotEqual(blocked.returncode, 0)
         self.assertIn("configured checks failed", blocked.stderr)
         self.assertNotIn("Feature Map", blocked.stderr)
+
+
+    def test_builder_session_cannot_record_its_own_review(self):
+        started = self.run_cli("start", "REV-001", "--tier", "normal", session="builder-1")
+        self.assertEqual(started.returncode, 0, started.stderr)
+        state_path = self.project / ".ai-workflow" / "state" / "features" / "REV-001.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertEqual(state["builder_sessions"], ["builder-1"])
+        state["phase"] = "verify"
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        report = self.project / "artifacts" / "verification" / "REV-001" / "review.md"
+        report.parent.mkdir(parents=True)
+        report.write_text("Verdict: PASS\nChecked the start journey.\n", encoding="utf-8")
+        args = ("record-review", "reviewer-nonce-1", "sonnet", "pass", "artifacts/verification/REV-001/review.md")
+
+        own = self.run_cli(*args, session="builder-1")
+        self.assertNotEqual(own.returncode, 0)
+        self.assertIn("ran builder commands", own.stderr)
+        anonymous = self.run_cli(*args)
+        self.assertNotEqual(anonymous.returncode, 0)
+        self.assertIn("No Claude session identity", anonymous.stderr)
+        fresh = self.run_cli(*args, session="reviewer-1")
+        self.assertEqual(fresh.returncode, 0, fresh.stderr)
+        review = json.loads(state_path.read_text(encoding="utf-8"))["verification_review"]
+        self.assertEqual(review["claude_session_id"], "reviewer-1")
+
+    def test_builder_session_cannot_author_the_learning_test(self):
+        started = self.run_cli("start", "LRN-001", "--tier", "normal", session="builder-2")
+        self.assertEqual(started.returncode, 0, started.stderr)
+        state_path = self.project / ".ai-workflow" / "state" / "features" / "LRN-001.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state["phase"] = "learn"
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        (self.project / "tests").mkdir()
+        (self.project / "tests" / "test_regression.py").write_text("def test_it():\n    assert True\n", encoding="utf-8")
+        args = ("record-learning-test", "author-nonce-1", "sonnet", "tests/test_regression.py")
+
+        own = self.run_cli(*args, session="builder-2")
+        self.assertNotEqual(own.returncode, 0)
+        self.assertIn("ran builder commands", own.stderr)
+        fresh = self.run_cli(*args, session="author-2")
+        self.assertEqual(fresh.returncode, 0, fresh.stderr)
+        test = json.loads(state_path.read_text(encoding="utf-8"))["learning_test"]
+        self.assertEqual(test["claude_session_id"], "author-2")
+
+    def test_session_start_hook_exports_identity(self):
+        env_file = self.project / "claude.env"
+        event = {"session_id": "abc-123", "source": "startup", "transcript_path": "/t/abc-123.jsonl"}
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "claude-session-start.py")],
+            input=json.dumps(event), capture_output=True, text=True, check=False,
+            env=dict(os.environ, CLAUDE_ENV_FILE=str(env_file))
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        exported = env_file.read_text(encoding="utf-8")
+        self.assertIn("CLAUDE_CODE_SESSION_ID=abc-123", exported)
+        self.assertIn("CLAUDE_CODE_TRANSCRIPT_PATH=/t/abc-123.jsonl", exported)
+        self.assertIn("CLAUDE_CODE_MODEL_ID=unknown", exported)
 
 
 if __name__ == "__main__":

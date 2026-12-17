@@ -351,6 +351,87 @@ def git_worktree_fingerprint():
             material.append(changed_path + ":<missing-or-non-file>")
     return hashlib.sha256("\n".join(material).encode("utf-8")).hexdigest()
 
+# --- Claude session identity ---
+#
+# scripts/claude-session-start.py (a SessionStart hook) exports the session ID and
+# transcript path. Normal-tier graders and regression-test authors must run in a
+# Claude session that never ran builder commands for the ticket. The identity is
+# self-reported: this stops accidental or casual self-review, not deliberate forgery.
+
+BUILDER_COMMANDS = {"start", "next-subtask", "complete-subtask"}
+
+
+def current_claude_session():
+    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
+    if not session_id:
+        return None
+    return {
+        "session_id": session_id,
+        "transcript_path": os.environ.get("CLAUDE_CODE_TRANSCRIPT_PATH", "").strip(),
+    }
+
+
+def transcript_problem(session_id, transcript_path):
+    """Why the transcript does not belong to this Claude session, or None."""
+    if not transcript_path:
+        return "Session transcript path missing; enable the SessionStart hook and start a new session"
+    path = Path(transcript_path).expanduser().resolve()
+    projects = (Path.home() / ".claude" / "projects").resolve()
+    if not is_within(path, projects):
+        return f"Transcript is not under {projects}: {path}"
+    if path.stem != session_id:
+        return f"Transcript {path.name} does not belong to session {session_id}"
+    if not path.is_file() or path.stat().st_size == 0:
+        return f"Transcript for session {session_id} does not exist yet; send a message first"
+    return None
+
+
+def claude_session_required():
+    return flag_enabled("verification", "require_claude_session", default=True)
+
+
+def remember_builder_session():
+    """Record the Claude session that ran a builder command for the active ticket."""
+    session = current_claude_session()
+    if session is None:
+        return
+    state = load_state()
+    if not state.get("ticket_id"):
+        return
+    sessions = state.setdefault("builder_sessions", [])
+    if session["session_id"] not in sessions:
+        sessions.append(session["session_id"])
+        save_state(state)
+
+
+def independent_session_problem(state, session_id, transcript_path):
+    """Why this session cannot grade or author tests for the ticket, or None."""
+    if not session_id:
+        return ("No Claude session identity recorded; enable the SessionStart hook "
+                "(.claude/settings.json) and run this from a fresh Claude Code session")
+    if session_id in (state.get("builder_sessions") or []):
+        return "This Claude session ran builder commands for the ticket; use a fresh session"
+    return transcript_problem(session_id, transcript_path)
+
+
+def capture_independent_session(state, role):
+    """Identity fields for a normal-tier grader or test author; raises if not independent."""
+    if not claude_session_required():
+        return {}
+    session = current_claude_session() or {}
+    problem = independent_session_problem(state, session.get("session_id"), session.get("transcript_path"))
+    if problem:
+        raise ValueError(f"Cannot record the {role}: {problem}")
+    return {"claude_session_id": session["session_id"], "claude_transcript_path": session["transcript_path"]}
+
+
+def recorded_session_problem(state, record, role):
+    if not claude_session_required():
+        return []
+    problem = independent_session_problem(
+        state, record.get("claude_session_id"), record.get("claude_transcript_path"))
+    return [f"{role}: {problem}"] if problem else []
+
 # --- Document parsing ---
 
 def section_body(document, heading):
@@ -715,6 +796,8 @@ def check_verification_evidence(ticket, state=None):
     reviewer_nonce = review.get("reviewer_session_nonce")
     if not reviewer_nonce or reviewer_nonce == state.get("builder_session_nonce"):
         missing.append("Reviewer session nonce must differ from the builder session nonce")
+    if tier == "normal":
+        missing += recorded_session_problem(state, review, "Independent review")
     if review.get("verdict") != "pass":
         missing.append("Independent review verdict must be 'pass' before VERIFY can pass")
     if review.get("reviewed_revision") != git_head_full():
@@ -857,6 +940,7 @@ def check_learning_evidence(ticket, state=None, require_source_references=None):
             return missing + ["A fresh session must register the deterministic regression test"]
         if test.get("session_nonce") == (state or {}).get("builder_session_nonce"):
             missing.append("Regression test must be authored in a fresh session, not the builder session")
+        missing += recorded_session_problem(state, test, "Regression test author")
         if "haiku" in str(test.get("model", "")).lower():
             missing.append("Haiku cannot author the correction regression test")
         try:
@@ -1333,7 +1417,9 @@ def cmd_record_review(args, state):
         raise ValueError(f"Reviewer report must include 'Verdict: {expected_verdict}'")
     if not is_within(report, evidence_dir):
         raise ValueError("Reviewer report must be inside the ticket verification evidence directory")
+    identity = capture_independent_session(state, "review") if tier == "normal" else {}
     state["verification_review"] = {
+        **identity,
         "reviewer_session_nonce": nonce,
         "model": model,
         "verdict": verdict,
@@ -1387,7 +1473,9 @@ def cmd_record_learning_test(args, state):
     path = project_path(path_value)
     if not path.is_file():
         raise ValueError(f"Regression test does not exist: {path_value}")
+    identity = capture_independent_session(state, "regression test author")
     state["learning_test"] = {
+        **identity,
         "session_nonce": nonce,
         "model": model.lower(),
         "path": path.relative_to(project_root()).as_posix(),
@@ -1517,6 +1605,8 @@ def main():
             raise ValueError(f"Unknown command: {command}. Commands: {', '.join(COMMANDS)}")
         state = load_state()
         COMMANDS[command](args, state)
+        if command in BUILDER_COMMANDS:
+            remember_builder_session()
         return 0
     except (ValueError, OSError, json.JSONDecodeError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

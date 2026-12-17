@@ -18,8 +18,8 @@ Run only when the active ticket is in VERIFY. Do not load the Feature Map during
    - High: use Codex/another OpenAI coding model; human approval remains mandatory.
    - Haiku is never a grader.
 8. Write the grader report to `artifacts/verification/<TICKET>/review.md`. Its first line must be exactly `Verdict: PASS` or `Verdict: CHANGES_REQUESTED`. Include findings, tested flows, evidence paths, uncovered risks and reviewed revision.
-9. Generate a fresh reviewer nonce and run:
+9. From the fresh grader session (the SessionStart hook must be active; the builder's session is rejected), generate a reviewer nonce and run:
    `python scripts/ai-feature.py record-review <nonce> <sonnet|opus|codex> <pass|changes_requested> artifacts/verification/<TICKET>/review.md`
 10. A changed diff invalidates the review. Fix findings, rerun `/verify`, and obtain a new independent review. Normal work auto-advances only after all gates pass; high-risk work still requires human `approve verify`.
 
-For browser projects, configure Playwright's `outputDir` from `process.env.AI_WORKFLOW_EVIDENCE_DIR` (for example, `${process.env.AI_WORKFLOW_EVIDENCE_DIR}/playwright`) and retain screenshots/video or traces there. The workflow nonce is a CLI attestation, not a cryptographically authenticated Claude/Codex session ID. Keep the builder and grader in genuinely separate sessions.
+For browser projects, configure Playwright's `outputDir` from `process.env.AI_WORKFLOW_EVIDENCE_DIR` (for example, `${process.env.AI_WORKFLOW_EVIDENCE_DIR}/playwright`) and retain screenshots/video or traces there. Normal-tier reviews are bound to the grader's Claude session ID and transcript, which is self-reported: it catches accidental self-review, not deliberate forgery. The Codex nonce is a CLI attestation. Keep the builder and grader in genuinely separate sessions.

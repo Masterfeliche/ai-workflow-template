@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -450,6 +451,12 @@ class LeanModeTests(unittest.TestCase):
             evidence.mkdir(parents=True)
             (evidence / "verify_commands.log").write_text("unit checks passed", encoding="utf-8")
             (evidence / "user_flow_commands.log").write_text("CLI journey passed", encoding="utf-8")
+            home = root / "home"
+            transcript = home / ".claude" / "projects" / "-repo" / "reviewer-session.jsonl"
+            transcript.parent.mkdir(parents=True)
+            transcript.write_text('{"type":"user"}\n', encoding="utf-8")
+            saved_home = os.environ.get("HOME")
+            os.environ["HOME"] = str(home)
             (evidence / "verify-session.md").write_text(
                 "Started a feature, checked status, expected and actual output matched.",
                 encoding="utf-8"
@@ -495,6 +502,8 @@ class LeanModeTests(unittest.TestCase):
                     "builder_session_nonce": "builder-session",
                     "verification_review": {
                         "reviewer_session_nonce": "fresh-reviewer",
+                        "claude_session_id": "reviewer-session",
+                        "claude_transcript_path": str(transcript),
                         "verdict": "pass",
                         "reviewed_revision": "abc1234",
                         "reviewed_worktree_sha256": "worktree-1",
@@ -504,6 +513,17 @@ class LeanModeTests(unittest.TestCase):
                     }
                 }
                 self.assertEqual(feature.check_verification_evidence("C-1", state), [])
+
+                state["builder_sessions"] = ["reviewer-session"]
+                self_review = feature.check_verification_evidence("C-1", state)
+                self.assertTrue(any("ran builder commands" in item for item in self_review))
+                state["builder_sessions"] = ["builder-session"]
+                anonymous = dict(state["verification_review"], claude_session_id=None)
+                missing_identity = feature.check_verification_evidence("C-1", dict(state, verification_review=anonymous))
+                self.assertTrue(any("No Claude session identity" in item for item in missing_identity))
+                forged = dict(state["verification_review"], claude_session_id="other-session")
+                forged_identity = feature.check_verification_evidence("C-1", dict(state, verification_review=forged))
+                self.assertTrue(any("does not belong" in item for item in forged_identity))
                 (evidence / "verify-session.md").unlink()
                 (evidence / "user_flow_commands.log").unlink()
                 missing_proof = feature.check_verification_evidence("C-1", state)
@@ -514,6 +534,10 @@ class LeanModeTests(unittest.TestCase):
                     feature.ticket_evidence_dir, feature.git_head_full,
                     feature.git_worktree_fingerprint
                 ) = saved
+                if saved_home is None:
+                    os.environ.pop("HOME", None)
+                else:
+                    os.environ["HOME"] = saved_home
 
 class DeterministicCheckTests(unittest.TestCase):
     DIFF = (

@@ -67,7 +67,8 @@ Set Playwright screenshots/video output to `$AI_WORKFLOW_EVIDENCE_DIR`. For CLI/
 - Normal: a genuinely fresh Claude Code session (Sonnet/Opus) grades the builder's diff and proof.
 - High risk: Codex/another OpenAI coding model grades; human `approve verify` remains mandatory.
 - Haiku: read-only search/exploration only; never final grading.
-- The CLI stores a reviewer nonce and model attestation. The nonce detects accidental reuse but is not provider-authenticated proof of a separate session.
+- Normal-tier graders and LEARN test authors must run in a Claude Code session that never ran `start`, `next-subtask` or `complete-subtask` for the ticket. The SessionStart hook in `.claude/settings.json` (`scripts/claude-session-start.py`) exports the session ID and transcript path; `record-review` and `record-learning-test` check that the transcript exists under `~/.claude/projects` and belongs to that session. Set `verification.require_claude_session: false` only if you cannot run the hook.
+- Session identity is **self-reported**. It stops accidental or casual self-review (the builder grading its own work, or an invented session ID), but an agent that deliberately forges environment variables and a transcript file can still pose as a reviewer. Treat the review record as evidence to inspect, not proof. The nonce is kept for Codex reviewers, which have no Claude transcript.
 
 ## Token Discipline
 
