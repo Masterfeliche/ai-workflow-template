@@ -922,7 +922,7 @@ def cmd_start(args, state):
     path = feature_readme(ticket)
     if not path.exists():
         if tier not in RISK_TIERS:
-            raise ValueError(usage + "\nHigh: money, auth, data migration, job state machine, external integrations. Normal: everything else.")
+            raise ValueError(usage + "\nHigh: money, auth, auth, migrations, destructive deletes, mass emails, publishing and external side effects. Normal: reversible, low-blast-radius changes.")
         source = LEAN_TEMPLATE_PATH if tier == "normal" else TEMPLATE_PATH
         if not source.exists():
             raise FileNotFoundError(f"Feature template not found: {source}")
@@ -1251,7 +1251,7 @@ def cmd_record_review(args, state):
         raise ValueError("Reviewer report must exist and be non-empty")
     report_text = report.read_text(encoding="utf-8")
     expected_verdict = "PASS" if verdict == "pass" else "CHANGES_REQUESTED"
-    if not re.search(r"^Verdict:\\s*" + expected_verdict + r"\\s*$", report_text, re.I | re.M):
+    if not re.search(r"^Verdict:\s*" + expected_verdict + r"\s*$", report_text, re.I | re.M):
         raise ValueError(f"Reviewer report must include 'Verdict: {expected_verdict}'")
     if not is_within(report, evidence_dir):
         raise ValueError("Reviewer report must be inside the ticket verification evidence directory")
@@ -1347,7 +1347,7 @@ def cmd_run_learning_check(args, state):
     save_state(state)
     if stage == "red":
         accepted_patterns = config_value(CONFIG, "learning", "red_failure_patterns",
-            default=[r"FAIL:", r"FAILED", r"\\b[1-9][0-9]* failed\\b"])
+            default=[r"FAIL:", r"FAILED", r"\b[1-9][0-9]* failed\b"])
         rejected_patterns = config_value(CONFIG, "learning", "red_failure_reject_patterns",
             default=[r"ERROR collecting", r"ModuleNotFoundError", r"ImportError",
                      r"command not found", r"No tests found"])
@@ -1373,11 +1373,20 @@ def validate_config():
     if version not in ("5.1.0", "5.0.0", "4.0.0", "3.2.0"):
         errors.append(f"version should be 5.1.0 (found {version})")
     if version == "5.1.0":
+        for section in ["checks", "verification", "learning"]:
+            if not isinstance(CONFIG.get(section), dict):
+                errors.append(f"missing top-level section: {section}")
         if not flag_enabled("checks", "enabled", default=False):
             errors.append("checks.enabled must be true in v5.1")
         commands = config_value(CONFIG, "checks", "verify_commands", default=[])
         if not isinstance(commands, list) or not commands:
             errors.append("checks.verify_commands must contain at least one command")
+        if not isinstance(config_value(CONFIG, "checks", "user_flow_commands", default=None), list):
+            errors.append("checks.user_flow_commands must be a list (use [] when not applicable)")
+        for key in ["normal_review_models", "high_review_models", "blocked_review_models"]:
+            values = config_value(CONFIG, "verification", key, default=None)
+            if not isinstance(values, list) or not values:
+                errors.append(f"verification.{key} must be a non-empty list")
     for section in ["workflow", "state", "templates"]:
         if not isinstance(CONFIG.get(section), dict):
             errors.append(f"missing top-level section: {section}")
