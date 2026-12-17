@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Feature workflow state and evidence gates (v5).
+"""Feature workflow state and evidence gates (v5.1).
 
-Normal: 5 phases, 2 human gates (plan, verify).
-High-risk: 7 phases, 5 human gates.
-Token-lean: shorter SSOT, no separate doc commits.
+Normal: 7 phases, one human gate (plan); independent VERIFY and conditional LEARN.
+High-risk: 7 phases, five human gates including VERIFY.
+Token-lean: short SSOTs, stdlib-only state machine, evidence-first transitions.
 
 Uses only the Python standard library.
 """
@@ -266,7 +266,7 @@ def save_state(state):
         atomic_json_write(ACTIVE_FILE, {
             "active_ticket_id": ticket,
             "updated_at": state["updated_at"],
-            "state_version": 4,
+            "state_version": 5,
         })
     else:
         atomic_json_write(ACTIVE_FILE, {"active_ticket_id": None, "updated_at": state["updated_at"], "state_version": 4})
@@ -323,21 +323,29 @@ def is_within(path, base):
 
 def git_worktree_fingerprint():
     head = git_head_full() or "no-git-head"
+    root = project_root()
     evidence_root = str(config_value(CONFIG, "verification", "evidence_dir",
         default="artifacts/verification")).replace("\\", "/").strip("/")
     diff = subprocess.run(
         ["git", "diff", "HEAD", "--binary", "--", ".", f":(exclude){evidence_root}/**"],
         capture_output=True, text=True)
-    status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"],
-        capture_output=True, text=True)
-    filtered_status = []
-    for line in status.stdout.splitlines():
-        changed_path = line[3:].replace("\\", "/") if len(line) > 3 else ""
+    status = subprocess.run(
+        ["git", "status", "--porcelain", "-z", "--untracked-files=all"],
+        capture_output=True)
+    status_entries = status.stdout.decode("utf-8", errors="replace").split("\0")
+    material = [head, diff.stdout]
+    for entry in status_entries:
+        if len(entry) < 4:
+            continue
+        changed_path = entry[3:].replace("\\", "/")
         if changed_path.startswith(evidence_root + "/"):
             continue
-        filtered_status.append(line)
-    payload = "\n".join([head, diff.stdout, *filtered_status])
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        candidate = root / changed_path
+        if candidate.is_file():
+            material.append(changed_path + ":" + file_sha256(candidate))
+        else:
+            material.append(changed_path + ":<missing-or-non-file>")
+    return hashlib.sha256("\n".join(material).encode("utf-8")).hexdigest()
 
 # --- Document parsing ---
 
@@ -1241,6 +1249,10 @@ def cmd_record_review(args, state):
     evidence_dir = ticket_evidence_dir(state["ticket_id"]).resolve()
     if not report.is_file() or report.stat().st_size == 0:
         raise ValueError("Reviewer report must exist and be non-empty")
+    report_text = report.read_text(encoding="utf-8")
+    expected_verdict = "PASS" if verdict == "pass" else "CHANGES_REQUESTED"
+    if not re.search(r"^Verdict:\\s*" + expected_verdict + r"\\s*$", report_text, re.I | re.M):
+        raise ValueError(f"Reviewer report must include 'Verdict: {expected_verdict}'")
     if not is_within(report, evidence_dir):
         raise ValueError("Reviewer report must be inside the ticket verification evidence directory")
     state["verification_review"] = {
@@ -1269,6 +1281,8 @@ def cmd_record_correction(args, state):
         "recorded_at": utc_now(),
         "revision": git_head_full(),
     })
+    state["learning_test"] = None
+    state["learning_runs"] = {}
     state["learning_status"] = "required"
     save_state(state)
     print("Human correction recorded. A fresh session must author and prove a regression test at LEARN.")
@@ -1331,9 +1345,19 @@ def cmd_run_learning_check(args, state):
         "recorded_at": utc_now(),
     }
     save_state(state)
-    expected = result.returncode != 0 if stage == "red" else result.returncode == 0
+    if stage == "red":
+        accepted_patterns = config_value(CONFIG, "learning", "red_failure_patterns",
+            default=[r"FAIL:", r"FAILED", r"\\b[1-9][0-9]* failed\\b"])
+        rejected_patterns = config_value(CONFIG, "learning", "red_failure_reject_patterns",
+            default=[r"ERROR collecting", r"ModuleNotFoundError", r"ImportError",
+                     r"command not found", r"No tests found"])
+        has_test_failure = any(re.search(pattern, output, re.I) for pattern in accepted_patterns)
+        is_setup_failure = any(re.search(pattern, output, re.I) for pattern in rejected_patterns)
+        expected = result.returncode != 0 and has_test_failure and not is_setup_failure
+    else:
+        expected = result.returncode == 0
     if not expected:
-        expected_text = "fail" if stage == "red" else "pass"
+        expected_text = "an actual test assertion failure" if stage == "red" else "pass"
         raise ValueError(f"Expected regression test to {expected_text} during {stage.upper()} run; got exit {result.returncode}. See {log_path}.")
     print(f"{stage.upper()} run captured (exit {result.returncode}): {log_path}")
 
