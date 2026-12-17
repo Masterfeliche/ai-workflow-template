@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Feature workflow state and evidence gates (v5).
+"""Feature workflow state and evidence gates (v5.1).
 
-Normal: 5 phases, 2 human gates (plan, verify).
+Normal: 6 phases, one human gate (plan).
 High-risk: 7 phases, 5 human gates.
 Token-lean: shorter SSOT, no separate doc commits.
 
@@ -16,6 +16,10 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from verification_gates import (
+    register_session, record_human_correction, validate_verification,
+    validate_learning, run_configured_commands, validate_v51_config,
+)
 
 CONFIG_FILE = Path(".ai-workflow.yaml")
 TICKET_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -214,6 +218,13 @@ def default_state(ticket=None):
         "completed_subtasks": [],
         "approvals": {},
         "repository_revision": None,
+        "ticket_base_revision": None,
+        "builder_session": None,
+        "reviewer_sessions": [],
+        "learner_session": None,
+        "human_corrections": [],
+        "verification_run": None,
+        "learn_skipped": False,
         "updated_at": None,
     }
 
@@ -526,7 +537,7 @@ RUNTIME_LABELS = {
     "high": "Runtime / UI Artifact (curl trace, console/network check, or screenshot path)",
 }
 
-def check_verification_evidence(ticket):
+def check_verification_evidence(ticket, state=None):
     document, error = read_feature(ticket)
     if error:
         return [error]
@@ -544,6 +555,8 @@ def check_verification_evidence(ticket):
         for label in ["Regression Evidence (paths, CI run or report)", "Security Verification (or N/A with rationale)"]:
             if is_placeholder(field_body(document, label)):
                 missing.append(f"Verification field '{label}' is empty or unfilled")
+    if state is not None:
+        missing.extend(validate_verification(ticket, state, CONFIG, Path.cwd()))
     return missing
 
 # --- Deterministic checks ---
@@ -595,13 +608,18 @@ def run_configured_checks(command_key):
             failures.append(f"Check failed (exit {result.returncode}): {command}\n{tail}")
     return failures
 
-def check_learning_evidence(ticket, require_source_references=None):
+def check_learning_evidence(ticket, state=None, require_source_references=None):
     document, error = read_feature(ticket)
     if error:
         return [error]
     if require_source_references is None:
         require_source_references = flag_enabled("learning", "require_source_references")
     missing = []
+    if ticket_tier(document) == "normal" and state is not None:
+        corrections = state.get("human_corrections") or []
+        state["learn_skipped"] = not bool(corrections)
+        save_state(state)
+        return validate_learning(ticket, state, CONFIG, Path.cwd()) if corrections else []
     if ticket_tier(document) == "normal":
         body = section_body_phase(document, "learn") or ""
         if is_placeholder(body) or body.strip().lower() in ("", "-", "todo", "tbd"):
@@ -721,6 +739,10 @@ def cmd_start(args, state):
         next_state = default_state(ticket)
         print(f"Started feature {ticket}.")
     next_state["ticket_id"] = ticket
+    if not next_state.get("ticket_base_revision"):
+        next_state["ticket_base_revision"] = git_head_full()
+    if not next_state.get("ticket_base_revision"):
+        raise ValueError("Start inside a Git repository with at least one commit.")
     save_state(next_state)
     # Auto-check intelligence (background, no gate)
     if isinstance(INTELLIGENCE_ARTIFACTS, dict) and INTELLIGENCE_ARTIFACTS:
@@ -746,6 +768,9 @@ def cmd_status(args, state):
     print(f"Current subtask:       {state.get('current_subtask')}")
     print(f"Completed subtasks:    {', '.join(state.get('completed_subtasks') or []) or '(none)'}")
     print(f"Repository revision:   {state.get('repository_revision')}")
+    print(f"Builder session:       {(state.get('builder_session') or {}).get('session_id') or '(unregistered)'}")
+    print(f"Human corrections:     {len(state.get('human_corrections') or [])}")
+    print(f"Verification run:      {(state.get('verification_run') or {}).get('revision') or '(not run)'}")
 
 def cmd_intelligence(args, state):
     require_ticket(state)
@@ -804,19 +829,13 @@ def cmd_approve(args, state):
         "plan": lambda: check_plan_evidence(ticket),
         "execute": lambda: check_execution_evidence(ticket, state),
         # Normal tickets have no learn phase, so their ship gate also checks learning.
-        "verify": lambda: check_verification_evidence(ticket)
-        + (check_learning_evidence(ticket) if tier == "normal" else []),
-        "learn": lambda: check_learning_evidence(ticket),
+        "verify": lambda: check_verification_evidence(ticket, state),
+        "learn": lambda: check_learning_evidence(ticket, state),
     }
     if phase in checkers:
         missing = checkers[phase]()
         if missing:
             raise ValueError(f"Cannot approve '{phase}'; evidence gate failed:\n" + "\n".join(f"- {item}" for item in missing))
-    if phase == "verify":
-        failures = run_configured_checks("verify_commands")
-        if failures:
-            raise ValueError("Cannot approve 'verify'; configured checks failed:\n" + "\n".join(f"- {item}" for item in failures))
-
     document, error = read_feature(ticket)
     if error:
         raise ValueError(error)
@@ -891,7 +910,15 @@ def cmd_complete_subtask(args, state):
 def cmd_verify(args, state):
     require_ticket(state)
     require_phase(state, "verify")
-    print("Fill the Verification section, then `approve verify`.")
+    failures, log_paths = run_configured_commands("verify_commands", CONFIG, state["ticket_id"], Path.cwd())
+    if failures:
+        raise ValueError("VERIFY commands failed:\n" + "\n".join(f"- {item}" for item in failures))
+    revision = git_head_full()
+    if not revision:
+        raise ValueError("Cannot record verification without a Git HEAD")
+    state["verification_run"] = {"revision": revision, "log_paths": log_paths, "ran_at": utc_now()}
+    save_state(state)
+    print("Configured checks passed. Exercise Feature Map journeys, capture real evidence and obtain independent review.")
 
 def cmd_advance(args, state):
     require_ticket(state)
@@ -909,8 +936,8 @@ def cmd_advance(args, state):
                 "design": lambda: check_design_evidence(ticket),
                 "plan": lambda: check_plan_evidence(ticket),
                 "execute": lambda: check_execution_evidence(ticket, state),
-                "verify": lambda: check_verification_evidence(ticket),
-                "learn": lambda: check_learning_evidence(ticket),
+                "verify": lambda: check_verification_evidence(ticket, state),
+                "learn": lambda: check_learning_evidence(ticket, state),
             }
             if phase not in checkers:
                 break
@@ -969,8 +996,9 @@ def cmd_reset(args, state):
 def validate_config():
     errors = []
     version = config_value(CONFIG, "version")
-    if version not in ("5.0.0", "4.0.0", "3.2.0"):
-        errors.append(f"version should be 5.0.0 (found {version})")
+    if version != "5.1.0":
+        errors.append(f"version should be 5.1.0 (found {version})")
+    errors.extend(validate_v51_config(CONFIG))
     for section in ["workflow", "state", "templates"]:
         if not isinstance(CONFIG.get(section), dict):
             errors.append(f"missing top-level section: {section}")
@@ -982,7 +1010,40 @@ def validate_config():
     print(f"Configuration valid (v{version}).")
     return True
 
+def cmd_session(args, state):
+    require_ticket(state)
+    if not args or args[0] != "register" or len(args) < 2:
+        raise ValueError("Usage: session register <builder|reviewer|learner> [provider model external-session-id]")
+    role = args[1]
+    if len(args) == 2:
+        session_id = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+        source = os.environ.get("CLAUDE_CODE_SESSION_SOURCE", "")
+        model = os.environ.get("CLAUDE_CODE_MODEL_ID", "")
+        if not session_id or not source or not model:
+            raise ValueError("Session identity missing. Enable SessionStart hook and start a new session.")
+        provider, capture_method = "anthropic", "claude_session_start"
+    elif len(args) == 5:
+        provider, model, session_id = args[2:5]
+        source, capture_method = "external", "external_attestation"
+    else:
+        raise ValueError("Usage: session register <role> OR session register reviewer <provider> <model> <external-session-id>")
+    record = register_session(state, role, provider, model, session_id, capture_method, source)
+    save_state(state)
+    print(f"Registered {role} session: {record['session_id']} ({record['provider']} / {record['model']}, source={record['source']})")
+
+
+def cmd_correction(args, state):
+    require_ticket(state)
+    if len(args) < 2 or args[0] != "add":
+        raise ValueError('Usage: correction add "human correction summary"')
+    record = record_human_correction(state, " ".join(args[1:]), git_head_full())
+    save_state(state)
+    print(f"Recorded {record['id']} at pre-fix revision {record['base_revision']}. Implement only after recording.")
+
+
 COMMANDS = {
+    "session": cmd_session,
+    "correction": cmd_correction,
     "start": cmd_start,
     "status": cmd_status,
     "intelligence": cmd_intelligence,

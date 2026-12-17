@@ -22,8 +22,8 @@ commit = load_module("commit_msg", "scripts/commit-msg.py")
 class ConfigTests(unittest.TestCase):
     def test_v4_config_loads_expected_phases(self):
         config = feature.load_config()
-        self.assertEqual(config["version"], "5.0.0")
-        self.assertEqual(config["workflow"]["phases"], ["analysis", "plan", "execute", "verify", "final"])
+        self.assertEqual(config["version"], "5.1.0")
+        self.assertEqual(config["workflow"]["phases"], ["analysis", "plan", "execute", "verify", "learn", "final"])
         self.assertEqual(config["workflow"]["phases_high"], ["analysis", "design", "plan", "execute", "verify", "learn", "final"])
 
     def test_config_validation_passes(self):
@@ -300,7 +300,7 @@ class LeanModeTests(unittest.TestCase):
         def human(tier):
             return set(feature.phase_order_for(tier)) - feature.auto_close_gates(tier)
 
-        self.assertEqual(human("normal"), {"plan", "verify"})
+        self.assertEqual(human("normal"), {"plan"})
         self.assertEqual(human("high"), {"analysis", "design", "plan", "execute", "verify"})
 
     def test_advance_stops_a_normal_ticket_at_verify(self):
