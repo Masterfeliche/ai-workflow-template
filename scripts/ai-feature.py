@@ -313,6 +313,14 @@ def file_sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def is_within(path, base):
+    try:
+        Path(path).resolve().relative_to(Path(base).resolve())
+        return True
+    except ValueError:
+        return False
+
+
 def git_worktree_fingerprint():
     head = git_head_full() or "no-git-head"
     evidence_root = str(config_value(CONFIG, "verification", "evidence_dir",
@@ -676,7 +684,7 @@ def check_verification_evidence(ticket, state=None):
             missing.append("Independent review report is missing or empty")
         elif file_sha256(report_path) != review.get("report_sha256"):
             missing.append("Independent review report changed after it was recorded")
-        if not report_path.is_relative_to(evidence_dir.resolve()):
+        if not is_within(report_path, evidence_dir):
             missing.append("Independent review report must be inside the ticket verification evidence directory")
     except (OSError, ValueError):
         missing.append("Independent review report path is invalid")
@@ -929,6 +937,12 @@ def cmd_start(args, state):
         next_state = default_state(ticket)
         print(f"Started feature {ticket}.")
     next_state["ticket_id"] = ticket
+    next_state.setdefault("human_corrections", [])
+    next_state.setdefault("learning_test", None)
+    next_state.setdefault("learning_runs", {})
+    next_state.setdefault("learning_status", "pending")
+    next_state["builder_session_nonce"] = uuid.uuid4().hex
+    next_state["verification_review"] = None
     save_state(next_state)
     # Auto-check intelligence (background, no gate)
     if isinstance(INTELLIGENCE_ARTIFACTS, dict) and INTELLIGENCE_ARTIFACTS:
@@ -1227,7 +1241,7 @@ def cmd_record_review(args, state):
     evidence_dir = ticket_evidence_dir(state["ticket_id"]).resolve()
     if not report.is_file() or report.stat().st_size == 0:
         raise ValueError("Reviewer report must exist and be non-empty")
-    if not report.is_relative_to(evidence_dir):
+    if not is_within(report, evidence_dir):
         raise ValueError("Reviewer report must be inside the ticket verification evidence directory")
     state["verification_review"] = {
         "reviewer_session_nonce": nonce,
@@ -1245,6 +1259,8 @@ def cmd_record_review(args, state):
 
 def cmd_record_correction(args, state):
     require_ticket(state)
+    if state.get("phase") in {"idle", "final"}:
+        raise ValueError("Corrections must be recorded before the feature reaches FINAL")
     summary = " ".join(args).strip()
     if not summary or is_placeholder(summary):
         raise ValueError('Usage: ai-feature.py record-correction "<human correction>"')
