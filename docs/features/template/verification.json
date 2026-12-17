@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "ticket_id": "{{ticket_id}}",
+  "reviewed_revision": "<full Git HEAD SHA>",
+  "diff_sha256": "<SHA-256 of git diff --binary ticket_base_revision..HEAD>",
+  "review_mode": "fresh_session",
+  "verdict": "approved",
+  "review_artifact": "artifacts/reviews/{{ticket_id}}/review.md",
+  "reviewer": {"session_id": "<registered reviewer session ID>", "provider": "anthropic", "model": "sonnet", "verdict": "approved"},
+  "command_logs": [
+    {"stage": "verify", "path": "artifacts/verification/{{ticket_id}}/checks/verify-01.log", "sha256": "<log SHA-256>"},
+    {"stage": "e2e", "path": "artifacts/verification/{{ticket_id}}/checks/e2e-01.log", "sha256": "<log SHA-256>"}
+  ],
+  "feature_map_ids": ["FM-001"],
+  "user_evidence": [
+    {"kind": "e2e", "path": "artifacts/verification/{{ticket_id}}/user-flow.log", "sha256": "<artifact SHA-256>", "feature_map_id": "FM-001", "result": "passed"},
+    {"kind": "screenshot", "path": "artifacts/verification/{{ticket_id}}/FM-001.png", "sha256": "<artifact SHA-256>", "feature_map_id": "FM-001", "result": "captured"}
+  ]
+}

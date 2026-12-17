@@ -16,6 +16,7 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from verification_gates import (
     register_session, record_human_correction, validate_verification,
     validate_learning, run_configured_commands, validate_v51_config,

@@ -1,65 +1,65 @@
-# AI Workflow v5 configuration
-version: "5.0.0"
-
+# AI Engineering Workflow v5.1
+version: "5.1.0"
 workflow:
-  phases: [analysis, plan, execute, verify, final]
+  phases: [analysis, plan, execute, verify, learn, final]
   phases_high: [analysis, design, plan, execute, verify, learn, final]
-  human_gates_normal: [plan, verify]
+  human_gates_normal: [plan]
   human_gates_high: [analysis, design, plan, execute, verify]
   human_approval_for_high_risk: true
-
 commit_rule:
   format: "type(scope): description"
   types: [feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert]
   imperative: true
   max_chars: 72
   forbidden_punctuation: [".", ";", ":"]
-
 templates:
   feature_source: "docs/features/template/README.md"
   feature_source_lean: "docs/features/template/LEAN.md"
   feature_manifest: "docs/features/{{ticket_id}}/README.md"
-
 state:
   file: ".ai-workflow-state.json"
   feature_dir: ".ai-workflow/state/features"
-
 docs:
   root: "docs/"
   architecture: "docs/architecture/"
   design: "docs/design/"
   knowledge_base: "docs/kb/"
   features: "docs/features/"
-
 execution:
   atomic_subtasks: true
   commit_per_subtask: true
   require_tests: true
   require_mutation_notes: true
   mutation_check_tiers: [high]
-
 learning:
   require_source_references: true
-
-# Commands run from the repo root; any non-zero exit blocks the gate.
-# Set your project's commands, then enable. Example for FastAPI + Next.js:
-#   subtask_commands: ["ruff check .", "npm --prefix web run lint"]
-#   verify_commands: ["pytest -q", "npm --prefix web run build"]
+  manifest: "docs/features/{{ticket_id}}/learning.json"
+  normal_require_regression_evidence: true
+# Replace commands with target project commands. Browser projects should use npx playwright test.
 checks:
-  enabled: false
-  subtask_commands: []
-  verify_commands: []
-
-# Scans added lines in code files on complete-subtask.
+  enabled: true
+  subtask_commands: ["python -m unittest discover -s tests -v"]
+  verify_commands: ["python -m unittest discover -s tests -v"]
+  e2e_commands: ["python -m unittest discover -s tests -p test_cli_e2e.py -v"]
+verification:
+  feature_map: "docs/FEATURE_MAP.md"
+  manifest: "docs/features/{{ticket_id}}/verification.json"
+  artifacts_dir: "artifacts/verification"
+  require_feature_map_reference: true
+  require_user_level_evidence: true
+  require_e2e: true
+  normal_review_mode: "fresh_session"
+  high_review_mode: "cross_model"
+  require_diff_fingerprint: true
+  reject_haiku_reviewer: true
+  allowed_evidence_kinds: [e2e, playwright, screenshot, runtime_log, api_trace]
 diff_hygiene:
   enabled: true
   block_excuse_comments: true
   block_ts_any: true
-
 feature_analysis:
   lean_required_sections: [goal, affected_files, invariants, risks, test_impact]
   required_sections: [execution_path, affected_files, dependencies, data_impact, security_impact, integration_impact, test_impact, blast_radius, risks, assumptions, unknowns]
-
 git_hook:
   path: ".git/hooks/commit-msg"
   installer: "scripts/install-hooks.py"

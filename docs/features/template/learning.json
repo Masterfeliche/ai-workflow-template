@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "ticket_id": "{{ticket_id}}",
+  "author_session_id": "<registered fresh learner session ID>",
+  "correction_tests": [{
+    "correction_id": "C-001",
+    "test_path": "tests/e2e/test_human_correction.spec.ts",
+    "mutation_note": "Temporarily restored the old defect; the test failed; restored the fix.",
+    "red": {"command": "npx playwright test tests/e2e/test_human_correction.spec.ts", "exit_code": 1, "log_path": "artifacts/verification/{{ticket_id}}/learning/C-001-red.log", "sha256": "<RED log SHA-256>"},
+    "green": {"command": "npx playwright test tests/e2e/test_human_correction.spec.ts", "exit_code": 0, "log_path": "artifacts/verification/{{ticket_id}}/learning/C-001-green.log", "sha256": "<GREEN log SHA-256>"}
+  }]
+}

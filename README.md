@@ -1,104 +1,40 @@
-# AI Engineering Workflow v5
+# AI Engineering Workflow v5.1
 
-A token-lean, structured workflow for AI-assisted software development with Claude Code.
+Verification-first, risk-aware AI-assisted engineering. The v5 token-lean state machine and zero-dependency Python foundation remain central.
 
-## What It Does
+## Lifecycles
+Normal (reversible changes): `ANALYSIS → PLAN → EXECUTE → VERIFY → LEARN → FINAL`. Human approval: PLAN only.
 
-Gives your AI coding sessions a repeatable lifecycle with evidence gates, so work is tracked, reviewed, and committed in a consistent way across any project.
+High (money, auth, migrations, deleting data, mass emails, publishing and consequential external actions): `ANALYSIS → DESIGN → PLAN → EXECUTE → VERIFY → LEARN → FINAL`. Human approvals: ANALYSIS, DESIGN, PLAN, EXECUTE and VERIFY.
 
-**Normal tier:** `IDLE → ANALYSIS → PLAN → EXECUTE → VERIFY → FINAL`
-Human gates at **plan** and **verify** — everything else auto-advances.
-
-**High-risk tier:** `IDLE → ANALYSIS → DESIGN → PLAN → EXECUTE → VERIFY → LEARN → FINAL`
-For money, auth, migrations, and external integrations.
-
-## Quick Start
-
-### Option A: Use as GitHub Template
-
-1. Click **Use this template** on GitHub
-2. Clone your new repo
-3. Run setup:
-
-```bash
-bash scripts/setup.sh
-```
-
-### Option B: Add to Existing Project
-
-Copy these files into your project:
-
-```
-AGENTS.md                        # Workflow instructions (42 lines)
-CLAUDE.md                        # Model policy and conventions
-.ai-workflow.yaml                # Configuration
-scripts/ai-feature.py            # State machine and gates
-docs/features/template/LEAN.md   # Normal-tier SSOT template
-docs/features/template/README.md # High-risk SSOT template
-tests/test_workflow.py            # Workflow tests
-```
-
-Then run `bash scripts/setup.sh`.
+## Setup
+1. Copy the template into the target project and run `bash scripts/setup.sh`.
+2. Merge `.claude/settings.json` with existing Claude project settings; review/approve the SessionStart hook.
+3. Replace sample commands in `.ai-workflow.yaml` with target-project commands. Browser projects should use `npx playwright test`.
+4. Populate `docs/FEATURE_MAP.md` with actual user journeys.
+5. Run `python scripts/ai-feature.py validate-config` and `python -m unittest discover -s tests -v`.
 
 ## Usage
-
 ```bash
-# Start a ticket
 python scripts/ai-feature.py start TICKET-001 --tier normal
-
-# Check status
-python scripts/ai-feature.py status
-
-# Approve gates
+python scripts/ai-feature.py session register builder
 python scripts/ai-feature.py approve plan
-python scripts/ai-feature.py approve verify
-
-# Advance through non-gated phases
-python scripts/ai-feature.py advance
-
-# Work on subtasks
 python scripts/ai-feature.py next-subtask SUB-1.1
 python scripts/ai-feature.py complete-subtask SUB-1.1
-
-# Finish
-python scripts/ai-feature.py finalize
+python scripts/ai-feature.py verify
+# Fresh Claude session:
+python scripts/ai-feature.py session register reviewer
+# Create verification.json from real evidence, then:
+python scripts/ai-feature.py advance
 ```
 
-## Token Efficiency
+Record corrections before fixing:
+`python scripts/ai-feature.py correction add "Invoice remains paid after duplicate callback"`
 
-V5 is designed to minimize token consumption:
+## Trust boundary
+The SessionStart hook captures Claude's session ID, source and model, rather than accepting model-authored IDs. Gates verify artifact existence, SHA-256, Feature Map IDs, command logs, full Git HEAD, ticket diff and reviewer records.
 
-| File | Size | Tokens |
-|------|------|--------|
-| AGENTS.md | 42 lines | ~418 |
-| LEAN template | 35 lines | ~154 |
-| **Per-conversation overhead** | | **~573** |
+External cross-provider identity, reviewer behavior and deliberate RED/GREEN mutation remain attestations. Hashes prove artifact integrity, not screenshot truth or actual mutation. Stronger guarantees require isolated trusted CI jobs.
 
-AGENTS.md is loaded every turn, so keeping it small saves tokens across the entire conversation.
-
-## Model Policy (in CLAUDE.md)
-
-| Task | Model | Why |
-|------|-------|-----|
-| Most work | Sonnet | Best cost/quality ratio |
-| High-risk tickets | Opus | Complex reasoning needed |
-| Read-only subagents | Haiku | Cheapest for search/test |
-
-## Customization
-
-Edit `.ai-workflow.yaml` to:
-
-- Change required analysis sections (`lean_required_sections`)
-- Toggle mutation checks per tier
-- Adjust commit rules
-- Point templates to different paths
-
-## Requirements
-
-- Python 3.8+
-- Git
-- No external Python dependencies (stdlib only)
-
-## License
-
-MIT
+## Token discipline
+Detailed steps live in on-demand skills. `docs/FEATURE_MAP.md` is read only during VERIFY. Measure actual token use rather than assuming the old ~573-token figure is unchanged.
