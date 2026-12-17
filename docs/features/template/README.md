@@ -42,7 +42,7 @@ Record each completed subtask with commit SHA, paths, actual test result and hig
 ## 5. Verification
 **Test Commands and Results:**
 **Feature Map Flows Covered:**
-**Runtime / UI Artifact (curl trace, console/network check, screenshot path):**
+**Runtime / UI Artifact (curl trace, console/network check, or screenshot path):**
 **User-Level Evidence Artifacts:**
 **Regression Evidence (paths, CI run or report):**
 **Security Verification (or N/A with rationale):**
@@ -50,12 +50,12 @@ Record each completed subtask with commit SHA, paths, actual test result and hig
 **Known Limitations / Unverified Items:**
 
 ## 6. Learning & Knowledge Capture
-**Concepts Learned (concept, explanation, relevance):**
-**Implementation Walkthrough (real files and symbols):**
+**Concepts Learned (concept, explanation, why it matters here):**
+**Implementation Walkthrough (request/data/event flow with real files and symbols):**
 **Design Decisions Understood (rationale, alternatives, trade-offs):**
 **Failure Modes and Debugging Notes:**
 **Exercises / Teach-back Questions:**
-**Knowledge Delta (record IDs or N/A with rationale):**
+**Knowledge Delta (proposed record IDs or N/A with rationale):**
 **Engineer Review (reviewer, date, feedback):**
 
 ## 7. Definition of Done
