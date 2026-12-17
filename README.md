@@ -1,104 +1,78 @@
-# AI Engineering Workflow v5
+# AI Engineering Workflow v5.1
 
-A token-lean, structured workflow for AI-assisted software development with Claude Code.
+A token-lean Claude Code workflow with a zero-dependency Python state machine and verification-first gates.
 
-## What It Does
+## Lifecycle
 
-Gives your AI coding sessions a repeatable lifecycle with evidence gates, so work is tracked, reviewed, and committed in a consistent way across any project.
+**Normal:** `IDLE → ANALYSIS → DESIGN → PLAN → EXECUTE → VERIFY → LEARN → FINAL`
+Human gate: **plan** only. VERIFY requires automated checks, user-level proof and a fresh-session grader. LEARN auto-skips when no human correction was recorded.
 
-**Normal tier:** `IDLE → ANALYSIS → PLAN → EXECUTE → VERIFY → FINAL`
-Human gates at **plan** and **verify** — everything else auto-advances.
-
-**High-risk tier:** `IDLE → ANALYSIS → DESIGN → PLAN → EXECUTE → VERIFY → LEARN → FINAL`
-For money, auth, migrations, and external integrations.
+**High risk:** same phases; mandatory human gates at **analysis, design, plan, execute and verify**. VERIFY additionally requires a cross-model grade (Codex/another OpenAI coding model). Use for money, auth, migrations, destructive data changes, mass communication, publishing and external side effects.
 
 ## Quick Start
 
-### Option A: Use as GitHub Template
-
-1. Click **Use this template** on GitHub
-2. Clone your new repo
-3. Run setup:
-
 ```bash
 bash scripts/setup.sh
+python scripts/ai-feature.py validate-config
+python scripts/ai-feature.py start TICKET-001 --tier normal
+python scripts/ai-feature.py status
+python scripts/ai-feature.py advance
 ```
 
-### Option B: Add to Existing Project
-
-Copy these files into your project:
-
-```
-AGENTS.md                        # Workflow instructions (42 lines)
-CLAUDE.md                        # Model policy and conventions
-.ai-workflow.yaml                # Configuration
-scripts/ai-feature.py            # State machine and gates
-docs/features/template/LEAN.md   # Normal-tier SSOT template
-docs/features/template/README.md # High-risk SSOT template
-tests/test_workflow.py            # Workflow tests
-```
-
-Then run `bash scripts/setup.sh`.
-
-## Usage
+Complete atomic subtasks with one commit each:
 
 ```bash
-# Start a ticket
-python scripts/ai-feature.py start TICKET-001 --tier normal
-
-# Check status
-python scripts/ai-feature.py status
-
-# Approve gates
-python scripts/ai-feature.py approve plan
-python scripts/ai-feature.py approve verify
-
-# Advance through non-gated phases
-python scripts/ai-feature.py advance
-
-# Work on subtasks
 python scripts/ai-feature.py next-subtask SUB-1.1
+# implement, test, update SSOT, commit
 python scripts/ai-feature.py complete-subtask SUB-1.1
-
-# Finish
-python scripts/ai-feature.py finalize
 ```
 
-## Token Efficiency
+At VERIFY, run `/verify` (or `python scripts/ai-feature.py verify`). Review procedure: `.claude/skills/verify/SKILL.md`. A fresh grader writes `artifacts/verification/<TICKET>/review.md` and records it:
 
-V5 is designed to minimize token consumption:
+```bash
+python scripts/ai-feature.py record-review <reviewer-nonce> sonnet pass artifacts/verification/TICKET-001/review.md
+# High-risk: use codex and then human approval
+python scripts/ai-feature.py approve verify
+```
 
-| File | Size | Tokens |
-|------|------|--------|
-| AGENTS.md | 42 lines | ~418 |
-| LEAN template | 35 lines | ~154 |
-| **Per-conversation overhead** | | **~573** |
+When a human corrects the agent, record it immediately:
 
-AGENTS.md is loaded every turn, so keeping it small saves tokens across the entire conversation.
+```bash
+python scripts/ai-feature.py record-correction "Expected behavior differs when ..."
+# At LEARN, fresh session writes and registers the regression test:
+python scripts/ai-feature.py record-learning-test <author-nonce> sonnet tests/e2e/regression.spec.ts
+python scripts/ai-feature.py run-learning-check red -- "npx playwright test tests/e2e/regression.spec.ts"
+# restore the fix
+python scripts/ai-feature.py run-learning-check green -- "npx playwright test tests/e2e/regression.spec.ts"
+python scripts/ai-feature.py approve learn
+```
 
-## Model Policy (in CLAUDE.md)
+See `.claude/skills/learn-correction/SKILL.md`. Do not reproduce failures against production or destructive external systems.
 
-| Task | Model | Why |
-|------|-------|-----|
-| Most work | Sonnet | Best cost/quality ratio |
-| High-risk tickets | Opus | Complex reasoning needed |
-| Read-only subagents | Haiku | Cheapest for search/test |
+## Verification Configuration
 
-## Customization
+`.ai-workflow.yaml` enables project checks and captures command output under `artifacts/verification/<TICKET>/`. The template repository uses Python unit/CLI-flow tests. For a browser application, configure:
 
-Edit `.ai-workflow.yaml` to:
+```yaml
+checks:
+  enabled: true
+  verify_commands: ["npm run lint", "npm run typecheck", "npm test"]
+  user_flow_commands: ["npx playwright test --reporter=line"]
+```
 
-- Change required analysis sections (`lean_required_sections`)
-- Toggle mutation checks per tier
-- Adjust commit rules
-- Point templates to different paths
+Set Playwright screenshots/video output to `$AI_WORKFLOW_EVIDENCE_DIR`. For CLI/API-only features, provide a real command transcript or `verify-session.md`.
+
+## Reviewer Policy
+
+- Normal: a genuinely fresh Claude Code session (Sonnet/Opus) grades the builder's diff and proof.
+- High risk: Codex/another OpenAI coding model grades; human `approve verify` remains mandatory.
+- Haiku: read-only search/exploration only; never final grading.
+- The CLI stores a reviewer nonce and model attestation. The nonce detects accidental reuse but is not provider-authenticated proof of a separate session.
+
+## Token Discipline
+
+Keep `AGENTS.md` and `docs/features/template/LEAN.md` lean. Detailed verification and correction workflows live in on-demand skills, and `docs/FEATURE_MAP.md` is loaded only at VERIFY. Enforcement belongs in `scripts/ai-feature.py`, not longer always-loaded prompts.
 
 ## Requirements
 
-- Python 3.8+
-- Git
-- No external Python dependencies (stdlib only)
-
-## License
-
-MIT
+Python 3.8+, Git and project-specific test tools. The workflow itself uses only the Python standard library.
