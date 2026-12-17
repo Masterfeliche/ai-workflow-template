@@ -680,6 +680,29 @@ RUNTIME_LABELS = {
     "high": "Runtime / UI Artifact (curl trace, console/network check, or screenshot path)",
 }
 
+PLACEHOLDER_CELL = re.compile(r"^(\[[^\]]*\]|\{\{.*\}\}|todo|tbd)$", re.I)
+
+
+def feature_map_problems(feature_map):
+    """The User-facing Features section must list real rows, not template placeholders."""
+    match = re.search(r"^##\s+User-facing Features\s*$", feature_map, re.I | re.M)
+    if not match:
+        return ["Feature Map must contain a '## User-facing Features' section"]
+    section = re.split(r"(?m)^##\s", feature_map[match.end():], maxsplit=1)[0]
+    table = [line.strip() for line in section.splitlines() if line.strip().startswith("|")]
+    if not table:
+        return ["Feature Map user-facing feature inventory is empty"] if is_placeholder(section) else []
+    rows = table[2:]  # skip the header and separator lines
+    if not rows:
+        return ["Feature Map user-facing feature table has no rows"]
+    problems = []
+    for row in rows:
+        cells = [cell.strip() for cell in row.strip("|").split("|")]
+        if any(not cell or PLACEHOLDER_CELL.match(cell) for cell in cells):
+            problems.append(f"Feature Map row has empty or [placeholder] cells: {row}")
+    return problems
+
+
 def check_verification_config(ticket):
     missing = []
     if not flag_enabled("checks", "enabled", default=False):
@@ -699,12 +722,7 @@ def check_verification_config(ticket):
         if not map_path.is_file():
             missing.append(f"Feature Map does not exist: {map_value}")
         else:
-            feature_map = map_path.read_text(encoding="utf-8")
-            match = re.search(r"^##\s+User-facing Features\s*$", feature_map, re.I | re.M)
-            if not match:
-                missing.append("Feature Map must contain a '## User-facing Features' section")
-            elif is_placeholder(feature_map[match.end():]):
-                missing.append("Feature Map user-facing feature inventory is empty")
+            missing += feature_map_problems(map_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         missing.append(f"Invalid Feature Map path: {exc}")
     return missing

@@ -437,6 +437,19 @@ class LeanModeTests(unittest.TestCase):
         missing = self.with_document(document, lambda: feature.check_analysis_evidence("C-1"))
         self.assertTrue(any("Invariants" in item for item in missing))
 
+    def test_feature_map_rejects_empty_and_placeholder_rows(self):
+        header = "# Feature Map\n\n## User-facing Features\n| Action | Outcome |\n|---|---|\n"
+        self.assertEqual(feature.feature_map_problems(header + "| Log in | Dashboard loads |\n"), [])
+        self.assertTrue(any("no rows" in item for item in feature.feature_map_problems(header)))
+        for row in ["| [action] | Dashboard loads |", "| Log in | {{outcome}} |", "| Log in | |", "| Log in | TBD |"]:
+            with self.subTest(row=row):
+                problems = feature.feature_map_problems(header + row + "\n\n## Verification Rules\n- keep rows real\n")
+                self.assertTrue(any("placeholder" in item for item in problems), problems)
+        self.assertTrue(feature.feature_map_problems("# Feature Map\n\n## Other\n"))
+        self.assertEqual(feature.feature_map_problems("## User-facing Features\n- Log in: dashboard loads\n"), [])
+        shipped = (ROOT / "docs" / "FEATURE_MAP.md").read_text(encoding="utf-8")
+        self.assertEqual(feature.feature_map_problems(shipped), [])
+
     def test_verification_requires_config_and_independent_user_proof(self):
         self.assertEqual(feature.check_verification_config("C-1"), [])
 
@@ -444,7 +457,8 @@ class LeanModeTests(unittest.TestCase):
             root = Path(directory)
             (root / "docs").mkdir(parents=True)
             (root / "docs" / "FEATURE_MAP.md").write_text(
-                "# Feature Map\n\n## User-facing Features\n| Action | Outcome |\n|---|---|\n",
+                "# Feature Map\n\n## User-facing Features\n| Action | Outcome |\n|---|---|\n"
+                "| Start a feature | SSOT is created |\n",
                 encoding="utf-8"
             )
             evidence = root / "artifacts" / "verification" / "C-1"
