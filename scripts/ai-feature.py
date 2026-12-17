@@ -1276,6 +1276,7 @@ def cmd_record_correction(args, state):
     summary = " ".join(args).strip()
     if not summary or is_placeholder(summary):
         raise ValueError('Usage: ai-feature.py record-correction "<human correction>"')
+    previous_phase = state.get("phase")
     state.setdefault("human_corrections", []).append({
         "summary": summary,
         "recorded_at": utc_now(),
@@ -1284,6 +1285,13 @@ def cmd_record_correction(args, state):
     state["learning_test"] = None
     state["learning_runs"] = {}
     state["learning_status"] = "required"
+    if previous_phase in {"verify", "learn"}:
+        state["verification_review"] = None
+        approvals = state.setdefault("approvals", {})
+        approvals.pop("verify", None)
+        approvals.pop("learn", None)
+        if previous_phase == "learn":
+            state["phase"] = "verify"
     save_state(state)
     print("Human correction recorded. A fresh session must author and prove a regression test at LEARN.")
 
