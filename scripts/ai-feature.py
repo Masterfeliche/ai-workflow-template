@@ -701,7 +701,7 @@ def check_verification_evidence(ticket, state=None):
     blocked = [str(item).lower() for item in config_value(CONFIG, "verification", "blocked_review_models", default=["haiku"])]
     allowed_key = "high_review_models" if tier == "high" else "normal_review_models"
     allowed = [str(item).lower() for item in config_value(CONFIG, "verification", allowed_key, default=[])]
-    if model in blocked:
+    if any(item in model for item in blocked):
         missing.append(f"{model} is not allowed to perform final grading")
     elif model not in allowed:
         missing.append(f"Reviewer model '{model}' is not allowed for {tier}-risk verification")
