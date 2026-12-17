@@ -958,7 +958,7 @@ def run_legacy_checks(command_key):
     return failures
 
 
-def run_configured_checks(command_key, ticket=None):
+def run_configured_checks(command_key, ticket=None, evidence_dir=None):
     if not is_v51():
         if command_key == "user_flow_commands":
             return []
@@ -973,7 +973,7 @@ def run_configured_checks(command_key, ticket=None):
     if ticket is None:
         ticket = load_state().get("ticket_id") or "unassigned"
     root = project_root()
-    evidence_dir = ticket_evidence_dir(ticket)
+    evidence_dir = Path(evidence_dir) if evidence_dir else ticket_evidence_dir(ticket)
     evidence_dir.mkdir(parents=True, exist_ok=True)
     log_path = evidence_dir / f"{command_key}.log"
     env = dict(os.environ)
@@ -1139,6 +1139,144 @@ def enforce_evidence_integrity(state):
         state["current_subtask"] = None
     save_state(state)
     raise ValueError(f"The {stale} evidence changed after approval. Review and approve {stale} again.")
+
+# --- Committed verification record and CI audit ---
+#
+# Local state is gitignored and editable, so VERIFY also writes a record into the
+# ticket evidence directory. The evidence directory is committed with the PR, and
+# `ci-audit` re-checks it on GitHub: proof files, report hash, review pinned to an
+# ancestor commit with no code changes since, approvals and identity fields.
+
+RECORD_NAME = "verification-record.json"
+
+
+def evidence_root():
+    return str(config_value(CONFIG, "verification", "evidence_dir",
+        default="artifacts/verification")).replace("\\", "/").strip("/")
+
+
+def repo_relative(path):
+    return Path(path).resolve().relative_to(project_root()).as_posix()
+
+
+def git_output(*args):
+    result = subprocess.run(["git", *args], cwd=str(project_root()), capture_output=True, text=True)
+    return result.returncode, result.stdout
+
+
+def uncommitted_outside_evidence():
+    """Changed or untracked paths outside the evidence directory, or None without Git."""
+    result = subprocess.run(["git", "status", "--porcelain", "-z", "--untracked-files=all"],
+        cwd=str(project_root()), capture_output=True)
+    if result.returncode != 0:
+        return None
+    paths = []
+    for entry in result.stdout.decode("utf-8", errors="replace").split("\0"):
+        if len(entry) < 4:
+            continue
+        path = entry[3:].replace("\\", "/")
+        if not path.startswith(evidence_root() + "/"):
+            paths.append(path)
+    return paths
+
+
+def write_verification_record(state, approval=None):
+    ticket = state["ticket_id"]
+    path = ticket_evidence_dir(ticket) / RECORD_NAME
+    record = read_json(path) if path.is_file() else {}
+    review = state.get("verification_review") or {}
+    record.update({
+        "ticket_id": ticket,
+        "tier": tier_of(ticket),
+        "workflow_version": config_value(CONFIG, "version"),
+        "reviewed_revision": review.get("reviewed_revision"),
+        "review": {
+            key: review.get(key) for key in (
+                "model", "verdict", "report_path", "report_sha256",
+                "reviewer_session_nonce", "claude_session_id", "recorded_at")
+        },
+        "builder_sessions": list(state.get("builder_sessions") or []),
+    })
+    if approval is None:
+        record.pop("verify_approved_at", None)
+    else:
+        record["verify_approved_at"] = approval["approved_at"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_json_write(path, record)
+
+
+def audit_ticket(ticket):
+    """Re-check a ticket's committed verification evidence (used by ci-audit)."""
+    document, error = read_feature(ticket)
+    if error:
+        return [error]
+    tier = ticket_tier(document)
+    evidence_dir = ticket_evidence_dir(ticket)
+    record_path = evidence_dir / RECORD_NAME
+    if not record_path.is_file():
+        return [f"No {repo_relative(evidence_dir)}/{RECORD_NAME} committed; record the review and commit the evidence directory"]
+    record = read_json(record_path)
+    review = record.get("review") or {}
+    problems = check_verification_proof(ticket, document)
+
+    if review.get("verdict") != "pass":
+        problems.append("Recorded review verdict is not 'pass'")
+    try:
+        report = project_path(review.get("report_path") or "")
+        if not report.is_file() or file_sha256(report) != review.get("report_sha256"):
+            problems.append("Review report is missing or changed after it was recorded")
+        elif not re.search(r"^Verdict:\s*PASS\s*$", report.read_text(encoding="utf-8"), re.I | re.M):
+            problems.append("Review report does not say 'Verdict: PASS'")
+        if not is_within(report, evidence_dir):
+            problems.append("Review report is outside the ticket evidence directory")
+    except (OSError, ValueError):
+        problems.append("Review report path is invalid")
+
+    model = str(review.get("model") or "").lower()
+    allowed_key = "high_review_models" if tier == "high" else "normal_review_models"
+    allowed = [str(item).lower() for item in config_value(CONFIG, "verification", allowed_key, default=[])]
+    blocked = [str(item).lower() for item in config_value(CONFIG, "verification", "blocked_review_models", default=["haiku"])]
+    if any(item in model for item in blocked) or model not in allowed:
+        problems.append(f"Reviewer model '{model}' is not allowed for {tier}-risk work")
+    if tier == "normal" and claude_session_required():
+        session_id = review.get("claude_session_id")
+        if not session_id:
+            problems.append("Review has no Claude session identity")
+        elif session_id in (record.get("builder_sessions") or []):
+            problems.append("Review was recorded by a builder session")
+
+    reviewed = record.get("reviewed_revision") or ""
+    code, _ = git_output("merge-base", "--is-ancestor", reviewed, "HEAD") if reviewed else (1, "")
+    if code != 0:
+        problems.append(f"Reviewed revision {reviewed[:12] or '(none)'} is not in this branch's history")
+    else:
+        _, changed = git_output("diff", "--name-only", reviewed, "HEAD")
+        allowed_prefix = repo_relative(evidence_dir) + "/"
+        ssot = feature_readme(ticket).as_posix()
+        late = [path for path in changed.splitlines()
+                if path and path != ssot and not path.startswith(allowed_prefix)]
+        if late:
+            problems.append("Files changed after the review: " + ", ".join(late[:10]))
+    if "verify" in human_gates_for(tier) and not record.get("verify_approved_at"):
+        problems.append("Human 'approve verify' is not recorded")
+    return problems
+
+
+def changed_tickets(paths):
+    features = "docs/features/"
+    evidence = evidence_root() + "/"
+    tickets = set()
+    for path in paths:
+        if path.startswith(features) and path.endswith("/README.md"):
+            name = path[len(features):-len("/README.md")]
+            if "/" not in name and name != "template":
+                tickets.add(name)
+        elif path.startswith(evidence):
+            name = path[len(evidence):].split("/", 1)[0]
+            if TICKET_PATTERN.match(name) and "/" in path[len(evidence):]:
+                tickets.add(name)
+    return sorted(tickets)
+
 
 # --- Commands ---
 
@@ -1316,6 +1454,8 @@ def cmd_approve(args, state):
         state["learning_status"] = "verified"
     state["phase"] = trans[phase]
     save_state(state)
+    if phase == "verify" and is_v51() and state.get("verification_review"):
+        write_verification_record(state, approval)
     print(f"{phase.capitalize()} approved. Current phase: {state['phase']}.")
 
 def clear_orphaned_subtask(state, document):
@@ -1501,6 +1641,12 @@ def cmd_record_review(args, state):
         raise ValueError(f"Reviewer report must include 'Verdict: {expected_verdict}'")
     if not is_within(report, evidence_dir):
         raise ValueError("Reviewer report must be inside the ticket verification evidence directory")
+    dirty = uncommitted_outside_evidence()
+    if dirty is None:
+        raise ValueError("record-review needs a Git repository so the review can be pinned to a commit")
+    if dirty:
+        raise ValueError("Commit the work before recording the review (only the evidence directory may be uncommitted): "
+                         + ", ".join(dirty[:10]))
     identity = capture_independent_session(state, "review") if tier == "normal" else {}
     state["verification_review"] = {
         **identity,
@@ -1514,7 +1660,9 @@ def cmd_record_review(args, state):
         "recorded_at": utc_now(),
     }
     save_state(state)
+    write_verification_record(state)
     print(f"Independent review recorded: {verdict} ({model}).")
+    print(f"Commit {repo_relative(evidence_dir)}/ with the PR so CI can audit it.")
 
 
 def cmd_record_correction(args, state):
@@ -1535,6 +1683,9 @@ def cmd_record_correction(args, state):
     state["learning_status"] = "required"
     if previous_phase in {"verify", "learn"}:
         state["verification_review"] = None
+        stale_record = ticket_evidence_dir(state["ticket_id"]) / RECORD_NAME
+        if stale_record.is_file():
+            stale_record.unlink()
         approvals = state.setdefault("approvals", {})
         approvals.pop("verify", None)
         approvals.pop("learn", None)
@@ -1620,6 +1771,48 @@ def cmd_run_learning_check(args, state):
     print(f"{stage.upper()} run captured (exit {result.returncode}): {log_path}")
 
 
+def cmd_ci_audit(args, state):
+    usage = "Usage: ai-feature.py ci-audit [--base <git-ref>] [--skip-checks]"
+    base = None
+    skip_checks = False
+    rest = list(args)
+    while rest:
+        item = rest.pop(0)
+        if item == "--base" and rest:
+            base = rest.pop(0)
+        elif item == "--skip-checks":
+            skip_checks = True
+        else:
+            raise ValueError(usage)
+    if not is_v51():
+        print("ci-audit applies to v5.1 configs; nothing to audit.")
+        return
+    if base is None:
+        base = "origin/" + (os.environ.get("GITHUB_BASE_REF") or "main")
+    code, output = git_output("diff", "--name-only", f"{base}...HEAD")
+    if code != 0:
+        raise ValueError(f"Cannot diff against {base}; fetch full history (actions/checkout fetch-depth: 0)")
+    paths = [line for line in output.splitlines() if line]
+    tickets = changed_tickets(paths)
+    if not tickets:
+        if flag_enabled("verification", "ci_require_ticket", default=False) and paths:
+            raise ValueError("This change has no workflow ticket; ci_require_ticket is enabled")
+        print("No workflow tickets changed; nothing to audit.")
+        return
+    problems = []
+    for ticket in tickets:
+        problems += [f"{ticket}: {item}" for item in audit_ticket(ticket)]
+    if not skip_checks:
+        # Fresh run on CI; logs go to a scratch directory so they never mix with committed evidence.
+        scratch = tempfile.mkdtemp(prefix="ai-workflow-ci-")
+        problems += run_configured_checks("verify_commands", "ci-audit", scratch)
+        problems += run_configured_checks("user_flow_commands", "ci-audit", scratch)
+        print(f"CI check logs: {scratch}")
+    if problems:
+        raise ValueError("Verification audit failed:\n" + "\n".join(f"- {item}" for item in problems))
+    print("Verification audit passed for: " + ", ".join(tickets))
+
+
 def cmd_reset(args, state):
     if ACTIVE_FILE.exists():
         ACTIVE_FILE.unlink()
@@ -1674,6 +1867,7 @@ COMMANDS = {
     "record-correction": cmd_record_correction,
     "record-learning-test": cmd_record_learning_test,
     "run-learning-check": cmd_run_learning_check,
+    "ci-audit": cmd_ci_audit,
     "reset": cmd_reset,
 }
 

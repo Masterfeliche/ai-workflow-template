@@ -24,6 +24,7 @@ Human gates: **plan** and **verify** (verify can be dropped in .ai-workflow.yaml
 ```
 python scripts/ai-feature.py start <ID> --tier normal|high
 python scripts/ai-feature.py status|advance|verify|finalize
+python scripts/ai-feature.py ci-audit [--base origin/main]   # what the PR check runs
 python scripts/ai-feature.py approve <phase>
 python scripts/ai-feature.py record-review <nonce> <model> <pass|changes_requested> <report>
 python scripts/ai-feature.py record-correction "<correction>"

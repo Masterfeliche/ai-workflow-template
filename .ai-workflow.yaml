@@ -55,6 +55,8 @@ verification:
   # Normal-tier graders and LEARN test authors must be a Claude session that never ran
   # start/next-subtask/complete-subtask (needs the SessionStart hook in .claude/settings.json).
   require_claude_session: true
+  # ci-audit: fail PRs that change files without any workflow ticket.
+  ci_require_ticket: false
 
 learning:
   require_source_references: true

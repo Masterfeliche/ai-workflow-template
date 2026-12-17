@@ -74,6 +74,22 @@ Set Playwright screenshots/video output to `$AI_WORKFLOW_EVIDENCE_DIR`. For CLI/
 
 Keep `AGENTS.md` and `docs/features/template/LEAN.md` lean. Detailed verification and correction workflows live in on-demand skills, and `docs/FEATURE_MAP.md` is loaded only at VERIFY. Enforcement belongs in `scripts/ai-feature.py`, not longer always-loaded prompts.
 
+## Verification in CI
+
+Local workflow state is gitignored and could be edited by hand, so VERIFY also writes `artifacts/verification/<TICKET>/verification-record.json`. Commit the evidence directory (logs, `verify-session.md`, screenshots, `review.md`, the record) with the PR. Reviews must be recorded on a clean tree, so the reviewed commit is exactly what was graded.
+
+The `verification-audit` job in `.github/workflows/verify.yml` runs `python scripts/ai-feature.py ci-audit` on every PR. For each ticket the PR touches it checks:
+
+- the proof files, Feature Map rows and covered flows (same rules as the local gate)
+- the review report is unchanged, says `Verdict: PASS`, and came from an allowed model
+- normal tier: the reviewer's Claude session is not one of the builder sessions
+- the reviewed commit is in the branch history and no files outside the evidence directory and the ticket SSOT changed after it
+- `approve verify` is recorded when verify is a human gate
+
+It then re-runs `checks.verify_commands` and `checks.user_flow_commands` on GitHub. Add your project's setup steps (dependencies, browsers) to the job. Set `verification.ci_require_ticket: true` to fail PRs that change files without a ticket.
+
+Forging still works if someone edits the committed record and report by hand, but those edits now show up in the PR diff and the checks re-run on GitHub, not only on the builder's machine.
+
 ## Upgrading from v5.0
 
 The v5.1 evidence rules (Feature Map, proof files, reviewer record, check logs) apply only when `version: "5.1.0"`. A project still on `version: "5.0.0"` keeps v5 behaviour: optional checks from the repo root and SSOT-only VERIFY fields. Bump the version once the project has a Feature Map and `checks.user_flow_commands`.

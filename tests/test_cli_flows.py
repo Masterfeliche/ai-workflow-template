@@ -37,12 +37,32 @@ class CliJourneyTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def git(self, *args):
+        env = dict(os.environ, GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.invalid",
+                   GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.invalid")
+        result = subprocess.run(["git", *args], cwd=str(self.project), capture_output=True, text=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def init_git(self):
+        (self.project / ".gitignore").write_text(
+            "home/\n.ai-workflow/\n.ai-workflow-state.json\n__pycache__/\n", encoding="utf-8")
+        self.git("init", "-q", "-b", "main")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "chore(test): initial project")
+        self.git("checkout", "-q", "-b", "feature")
+
+    def commit_all(self, message):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+
     def run_cli(self, *args, session=None):
         env = dict(os.environ)
         for key in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_TRANSCRIPT_PATH"):
             env.pop(key, None)
+        home = self.project / "home"
+        env["HOME"] = str(home)  # transcripts are checked under $HOME/.claude/projects
         if session:
-            home = self.project / "home"
             transcript = home / ".claude" / "projects" / "-project" / f"{session}.jsonl"
             transcript.parent.mkdir(parents=True, exist_ok=True)
             transcript.write_text('{"type":"user"}\n', encoding="utf-8")
@@ -121,10 +141,17 @@ class CliJourneyTests(unittest.TestCase):
         self.assertEqual(state["builder_sessions"], ["builder-1"])
         state["phase"] = "verify"
         state_path.write_text(json.dumps(state), encoding="utf-8")
+        self.init_git()
         report = self.project / "artifacts" / "verification" / "REV-001" / "review.md"
         report.parent.mkdir(parents=True)
         report.write_text("Verdict: PASS\nChecked the start journey.\n", encoding="utf-8")
         args = ("record-review", "reviewer-nonce-1", "sonnet", "pass", "artifacts/verification/REV-001/review.md")
+
+        (self.project / "scripts" / "late.py").write_text("x = 1\n", encoding="utf-8")
+        dirty = self.run_cli(*args, session="reviewer-1")
+        self.assertNotEqual(dirty.returncode, 0)
+        self.assertIn("Commit the work before recording the review", dirty.stderr)
+        (self.project / "scripts" / "late.py").unlink()
 
         own = self.run_cli(*args, session="builder-1")
         self.assertNotEqual(own.returncode, 0)
@@ -136,6 +163,69 @@ class CliJourneyTests(unittest.TestCase):
         self.assertEqual(fresh.returncode, 0, fresh.stderr)
         review = json.loads(state_path.read_text(encoding="utf-8"))["verification_review"]
         self.assertEqual(review["claude_session_id"], "reviewer-1")
+        record = json.loads((report.parent / "verification-record.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["review"]["claude_session_id"], "reviewer-1")
+        self.assertEqual(record["builder_sessions"], ["builder-1"])
+
+    def test_ci_audit_accepts_committed_evidence_and_rejects_later_code(self):
+        config = (ROOT / ".ai-workflow.yaml").read_text(encoding="utf-8")
+        config = re.sub(r"(?m)^  verify_commands: .*$", '  verify_commands: ["python -m compileall -q scripts"]', config)
+        config = re.sub(r"(?m)^  user_flow_commands: .*$", '  user_flow_commands: ["python scripts/ai-feature.py validate-config"]', config)
+        (self.project / ".ai-workflow.yaml").write_text(config, encoding="utf-8")
+        (self.project / "docs" / "FEATURE_MAP.md").write_text(
+            "# Feature Map\n\n## User-facing Features\n| Feature | Outcome |\n|---|---|\n"
+            "| Start a feature | SSOT and state exist |\n", encoding="utf-8")
+        self.init_git()
+        started = self.run_cli("start", "AUD-001", "--tier", "normal", session="builder-3")
+        self.assertEqual(started.returncode, 0, started.stderr)
+        state_path = self.project / ".ai-workflow" / "state" / "features" / "AUD-001.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state["phase"] = "verify"
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        ssot = self.project / "docs" / "features" / "AUD-001" / "README.md"
+        text = ssot.read_text(encoding="utf-8")
+        for label, value in [
+            ("Test Commands and Results", "compileall passed"),
+            ("Feature Map Flows Covered", "- Start a feature"),
+            ("Runtime Check", "start printed the ticket"),
+            ("User-Level Evidence Artifacts", "artifacts/verification/AUD-001/verify-session.md"),
+            ("Known Limitations / Unverified Items", "None."),
+        ]:
+            text = text.replace(f"**{label}:**", f"**{label}:**\n{value}", 1)
+        ssot.write_text(text, encoding="utf-8")
+        self.commit_all("feat(test): build the feature")
+
+        verified = self.run_cli("verify", session="builder-3")
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        evidence = self.project / "artifacts" / "verification" / "AUD-001"
+        (evidence / "verify-session.md").write_text("Start a feature: ran start, SSOT created.\n", encoding="utf-8")
+        (evidence / "review.md").write_text("Verdict: PASS\nStart a feature checked.\n", encoding="utf-8")
+        reviewed = self.run_cli("record-review", "reviewer-nonce-3", "sonnet", "pass",
+                                "artifacts/verification/AUD-001/review.md", session="reviewer-3")
+        self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
+        approved = self.run_cli("approve", "verify")
+        self.assertEqual(approved.returncode, 0, approved.stdout + approved.stderr)
+        self.commit_all("docs(test): add verification evidence")
+
+        audit = self.run_cli("ci-audit", "--base", "main")
+        self.assertEqual(audit.returncode, 0, audit.stdout + audit.stderr)
+        self.assertIn("Verification audit passed for: AUD-001", audit.stdout)
+
+        (self.project / "scripts" / "late.py").write_text("x = 1\n", encoding="utf-8")
+        self.commit_all("feat(test): sneak in code after review")
+        late = self.run_cli("ci-audit", "--base", "main", "--skip-checks")
+        self.assertNotEqual(late.returncode, 0)
+        self.assertIn("Files changed after the review: scripts/late.py", late.stderr)
+
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        record_path = evidence / "verification-record.json"
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        record.pop("verify_approved_at")
+        record_path.write_text(json.dumps(record), encoding="utf-8")
+        self.commit_all("docs(test): drop the approval")
+        unapproved = self.run_cli("ci-audit", "--base", "main", "--skip-checks")
+        self.assertNotEqual(unapproved.returncode, 0)
+        self.assertIn("approve verify", unapproved.stderr)
 
     def test_builder_session_cannot_author_the_learning_test(self):
         started = self.run_cli("start", "LRN-001", "--tier", "normal", session="builder-2")
