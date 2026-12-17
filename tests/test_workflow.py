@@ -296,6 +296,31 @@ class LeanModeTests(unittest.TestCase):
         )
         self.assertTrue(any("fresh session" in item for item in missing_learning))
 
+    def test_human_correction_reopens_verify_and_invalidates_old_proof(self):
+        with tempfile.TemporaryDirectory() as directory:
+            original = (feature.ACTIVE_FILE, feature.FEATURE_STATE_DIR)
+            try:
+                feature.ACTIVE_FILE = Path(directory) / "active.json"
+                feature.FEATURE_STATE_DIR = Path(directory) / "features"
+                state = feature.default_state("C-1")
+                state.update(
+                    phase="learn",
+                    verification_review={"verdict": "pass"},
+                    approvals={"verify": {"ok": True}, "learn": {"ok": True}},
+                    learning_test={"path": "tests/test_old.py"},
+                    learning_runs={"red": {"exit_code": 1}, "green": {"exit_code": 0}}
+                )
+                feature.cmd_record_correction(["Expected", "invoice", "ownership", "to", "be", "checked"], state)
+                updated = feature.load_state()
+                self.assertEqual(updated["phase"], "verify")
+                self.assertIsNone(updated["verification_review"])
+                self.assertNotIn("verify", updated["approvals"])
+                self.assertNotIn("learn", updated["approvals"])
+                self.assertIsNone(updated["learning_test"])
+                self.assertEqual(updated["learning_runs"], {})
+            finally:
+                feature.ACTIVE_FILE, feature.FEATURE_STATE_DIR = original
+
     def test_a_full_design_cannot_be_normal_risk(self):
         document = self.LEAN + "**Design Classification:**\nfull\n**Rationale:**\nNew service.\n"
         missing = self.with_document(document, lambda: feature.check_design_evidence("C-1"))
