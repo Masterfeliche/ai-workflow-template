@@ -337,7 +337,7 @@ class LeanModeTests(unittest.TestCase):
                 feature.read_feature = lambda ticket, doc=self.LEAN: (doc, None)
                 feature.CONFIG = {**feature.CONFIG, "execution": {**feature.CONFIG.get("execution", {}), "commit_per_subtask": True},
                                   "checks": {"enabled": True, "subtask_commands": ["true"]},
-                                  "verification": {"artifacts_dir": str(Path(directory) / "artifacts")},
+                                  "verification": {"artifacts_dir": "artifacts"},
                                   "diff_hygiene": {"enabled": False}}
                 head = ["a" * 40]
                 feature.git_head_full = lambda: head[0]
