@@ -596,17 +596,11 @@ def check_diff_hygiene(base_rev):
     return hygiene_issues(result.stdout)
 
 def run_configured_checks(command_key):
-    if not flag_enabled("checks", "enabled", default=False):
-        return []
-    root = subprocess.run(["git", "rev-parse", "--show-toplevel"],
-        capture_output=True, text=True).stdout.strip() or None
-    failures = []
-    for command in config_value(CONFIG, "checks", command_key, default=[]) or []:
-        print(f"Running: {command}", file=sys.stderr)
-        result = subprocess.run(command, shell=True, cwd=root, capture_output=True, text=True)
-        if result.returncode != 0:
-            tail = "\n".join((result.stdout + "\n" + result.stderr).strip().splitlines()[-12:])
-            failures.append(f"Check failed (exit {result.returncode}): {command}\n{tail}")
+    state = load_state()
+    ticket = state.get("ticket_id")
+    if not ticket:
+        return ["No active ticket for configured checks"]
+    failures, _ = run_configured_commands(command_key, CONFIG, ticket, Path.cwd())
     return failures
 
 def check_learning_evidence(ticket, state=None, require_source_references=None):

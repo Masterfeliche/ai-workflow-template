@@ -40,7 +40,7 @@ checks:
   enabled: true
   subtask_commands: ["python -m unittest discover -s tests -v"]
   verify_commands: ["python -m unittest discover -s tests -v"]
-  e2e_commands: ["python -m unittest discover -s tests -p test_cli_e2e.py -v"]
+  e2e_commands: ["python scripts/run_e2e.py"]
 verification:
   feature_map: "docs/FEATURE_MAP.md"
   manifest: "docs/features/{{ticket_id}}/verification.json"

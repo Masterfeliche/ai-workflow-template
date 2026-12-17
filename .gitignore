@@ -9,3 +9,5 @@ artifacts/verification/
 artifacts/reviews/
 docs/features/*/verification.json
 docs/features/*/learning.json
+playwright-report/
+test-results/

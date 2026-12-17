@@ -10,7 +10,7 @@ High (money, auth, migrations, deleting data, mass emails, publishing and conseq
 ## Setup
 1. Copy the template into the target project and run `bash scripts/setup.sh`.
 2. Merge `.claude/settings.json` with existing Claude project settings; review/approve the SessionStart hook.
-3. Replace sample commands in `.ai-workflow.yaml` with target-project commands. Browser projects should use `npx playwright test`.
+3. Replace sample commands in `.ai-workflow.yaml` with target-project commands. Browser projects use `scripts/run_e2e.py` to select Playwright automatically when a `playwright.config.*` file exists; otherwise the template runs its CLI user-flow smoke suite.
 4. Populate `docs/FEATURE_MAP.md` with actual user journeys.
 5. Run `python scripts/ai-feature.py validate-config` and `python -m unittest discover -s tests -v`.
 
