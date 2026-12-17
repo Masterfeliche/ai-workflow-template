@@ -1,17 +1,8 @@
-# Project Configuration
+# Model Policy (v5.1)
 
-## Model Policy
-
-Use **Sonnet** as the default model for all sessions and subagents.
-Escalate to **Opus** only for high-risk tier tickets (money, auth, migrations, external integrations).
-Use **Haiku** for read-only subagents (file search, test running, exploration).
-
-## Workflow
-
-This project uses the AI Engineering Workflow v5 (see AGENTS.md).
-Human gates: **plan** and **verify** for normal tier. Do not auto-approve gates.
-
-## Commits
-
-- Format: `type(scope): description` (imperative, lowercase, no period, max 72 chars)
-- One commit per subtask, include the SSOT update in the same commit as code
+- **Sonnet:** normal-risk builder. **Opus:** high-risk builder.
+- **Haiku:** read-only search only; never implement, grade or verify.
+- **Normal VERIFY:** fresh Claude Code grader session (Sonnet/Opus).
+- **High VERIFY:** Codex/second-model review plus human `approve verify`.
+- Follow `AGENTS.md`; load `docs/FEATURE_MAP.md` only at VERIFY.
+- On-demand procedures: `.claude/skills/verify/SKILL.md` and `.claude/skills/learn-correction/SKILL.md`.

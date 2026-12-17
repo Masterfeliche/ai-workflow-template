@@ -1,10 +1,10 @@
-# AI Workflow v5 configuration
-version: "5.0.0"
+# AI Engineering Workflow v5.1 — verification-first, stdlib-only gates
+version: "5.1.0"
 
 workflow:
-  phases: [analysis, plan, execute, verify, final]
+  phases: [analysis, design, plan, execute, verify, learn, final]
   phases_high: [analysis, design, plan, execute, verify, learn, final]
-  human_gates_normal: [plan, verify]
+  human_gates_normal: [plan]
   human_gates_high: [analysis, design, plan, execute, verify]
   human_approval_for_high_risk: true
 
@@ -38,19 +38,23 @@ execution:
   require_mutation_notes: true
   mutation_check_tiers: [high]
 
+checks:
+  enabled: true
+  subtask_commands: ["python -m unittest discover -s tests -v"]
+  verify_commands: ["python -m unittest discover -s tests -p test_workflow.py -v", "python -m compileall -q scripts"]
+  user_flow_commands: ["python -m unittest discover -s tests -p test_cli_flows.py -v"]
+  # Browser projects: use ["npx playwright test --reporter=line"] here.
+
+verification:
+  feature_map: "docs/FEATURE_MAP.md"
+  evidence_dir: "artifacts/verification"
+  normal_review_models: [sonnet, opus]
+  high_review_models: [codex]
+  blocked_review_models: [haiku]
+
 learning:
   require_source_references: true
 
-# Commands run from the repo root; any non-zero exit blocks the gate.
-# Set your project's commands, then enable. Example for FastAPI + Next.js:
-#   subtask_commands: ["ruff check .", "npm --prefix web run lint"]
-#   verify_commands: ["pytest -q", "npm --prefix web run build"]
-checks:
-  enabled: false
-  subtask_commands: []
-  verify_commands: []
-
-# Scans added lines in code files on complete-subtask.
 diff_hygiene:
   enabled: true
   block_excuse_comments: true
