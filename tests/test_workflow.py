@@ -282,6 +282,24 @@ class LeanModeTests(unittest.TestCase):
         self.assertEqual(feature.ticket_tier(lean_template), "normal")
         self.assertEqual(feature.ticket_tier(full_template), "high")
 
+    def test_high_risk_template_labels_match_verification_and_learning_gates(self):
+        full_template = (ROOT / "docs/features/template/README.md").read_text(encoding="utf-8")
+        labels = [
+            feature.RUNTIME_LABELS["high"],
+            "Regression Evidence (paths, CI run or report)",
+            "Security Verification (or N/A with rationale)",
+            "Concepts Learned (concept, explanation, why it matters here)",
+            "Implementation Walkthrough (request/data/event flow with real files and symbols)",
+            "Design Decisions Understood (rationale, alternatives, trade-offs)",
+            "Failure Modes and Debugging Notes",
+            "Exercises / Teach-back Questions",
+            "Knowledge Delta (proposed record IDs or N/A with rationale)",
+            "Engineer Review (reviewer, date, feedback or gaps)"
+        ]
+        for label in labels:
+            with self.subTest(label=label):
+                self.assertIsNotNone(feature.field_body(full_template, label), label)
+
     def test_normal_tickets_need_only_the_lean_fields(self):
         self.assertEqual(self.with_document(self.LEAN, lambda: feature.check_analysis_evidence("C-1")), [])
         high = self.LEAN.replace("**Risk Tier:** normal", "**Risk Tier:** high")
