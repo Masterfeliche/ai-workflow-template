@@ -42,7 +42,7 @@ execution:
 checks:
   enabled: true
   subtask_commands: ["python -m unittest discover -s tests -v"]
-  verify_commands: ["python -m unittest discover -s tests -v", "python -m compileall -q scripts"]
+  verify_commands: ["python -m unittest discover -s tests -p test_workflow.py -v", "python -m compileall -q scripts"]
   user_flow_commands: ["python -m unittest discover -s tests -p test_cli_flows.py -v"]
   # Browser projects: use ["npx playwright test --reporter=line"] here.
 
