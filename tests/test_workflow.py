@@ -386,7 +386,7 @@ class LeanModeTests(unittest.TestCase):
             root = Path(directory)
             (root / "docs").mkdir(parents=True)
             (root / "docs" / "FEATURE_MAP.md").write_text(
-                "# Feature Map\\n\\n## User-facing Features\\n| Action | Outcome |\\n|---|---|\\n",
+                "# Feature Map\n\n## User-facing Features\n| Action | Outcome |\n|---|---|\n",
                 encoding="utf-8"
             )
             evidence = root / "artifacts" / "verification" / "C-1"
