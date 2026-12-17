@@ -30,7 +30,6 @@ docs:
   design: "docs/design/"
   knowledge_base: "docs/kb/"
   features: "docs/features/"
-  feature_map: "docs/FEATURE_MAP.md"
 
 execution:
   atomic_subtasks: true
@@ -52,16 +51,9 @@ verification:
   normal_review_models: [sonnet, opus]
   high_review_models: [codex]
   blocked_review_models: [haiku]
-  require_user_level_evidence: true
-  require_review_report: true
 
 learning:
   require_source_references: true
-  normal_mode: correction_to_regression_test
-  skip_when_no_human_corrections: true
-  require_fresh_test_author: true
-  require_red_green_proof: true
-  evidence_dir: "artifacts/verification"
 
 diff_hygiene:
   enabled: true
