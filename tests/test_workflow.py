@@ -384,6 +384,11 @@ class LeanModeTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            (root / "docs").mkdir(parents=True)
+            (root / "docs" / "FEATURE_MAP.md").write_text(
+                "# Feature Map\\n\\n## User-facing Features\\n| Action | Outcome |\\n|---|---|\\n",
+                encoding="utf-8"
+            )
             evidence = root / "artifacts" / "verification" / "C-1"
             evidence.mkdir(parents=True)
             (evidence / "verify_commands.log").write_text("unit checks passed", encoding="utf-8")
