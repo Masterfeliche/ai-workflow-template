@@ -32,3 +32,20 @@ jobs:
         run: python -m compileall -q scripts
       - name: Run unit and CLI user-flow tests
         run: python -m unittest discover -s tests -v
+
+  verification-audit:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository with history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Add your project's own setup here (dependencies, browsers, services) so the
+      # configured verify and user-flow commands can run.
+      - name: Audit committed verification evidence
+        run: python scripts/ai-feature.py ci-audit --base "origin/${{ github.base_ref }}"
