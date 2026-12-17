@@ -2,16 +2,16 @@
 
 ## Model Policy
 
-Use **Sonnet** as the default model for all sessions and subagents.
-Escalate to **Opus** only for high-risk tier tickets (money, auth, migrations, external integrations).
-Use **Haiku** for read-only subagents (file search, test running, exploration).
+- **Sonnet:** default builder and normal-risk work.
+- **Opus:** builder for high-risk work (money, auth, migrations, deletion, publishing, external effects).
+- **Haiku:** read-only search/exploration only. Never implement, grade, approve or perform final verification.
+- **Normal grader:** fresh Claude session (Sonnet or Opus), different from the builder session.
+- **High-risk grader:** cross-model review (Codex/another OpenAI coding model), followed by mandatory human `approve verify`.
 
 ## Workflow
 
-This project uses the AI Engineering Workflow v5 (see AGENTS.md).
-Human gates: **plan** and **verify** for normal tier. Do not auto-approve gates.
-
-## Commits
-
-- Format: `type(scope): description` (imperative, lowercase, no period, max 72 chars)
-- One commit per subtask, include the SSOT update in the same commit as code
+Follow AI Engineering Workflow v5.1 in `AGENTS.md`.
+Normal human gate: `plan` only; VERIFY auto-advances only after checks, user-level proof and independent grading.
+High-risk gates remain mandatory: analysis, design, plan, execute and verify.
+Load `docs/FEATURE_MAP.md` only when the ticket reaches VERIFY; use the on-demand `/verify` skill.
+Never let the builder session grade its own work. See `.claude/skills/verify/SKILL.md`.
