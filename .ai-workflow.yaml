@@ -3,7 +3,8 @@ version: "5.1.0"
 workflow:
   phases: [analysis, plan, execute, verify, learn, final]
   phases_high: [analysis, design, plan, execute, verify, learn, final]
-  human_gates_normal: [plan]
+  # [plan, verify] keeps a human sign-off after independent review; [plan] lets VERIFY auto-advance.
+  human_gates_normal: [plan, verify]
   human_gates_high: [analysis, design, plan, execute, verify]
   human_approval_for_high_risk: true
 commit_rule:
@@ -35,7 +36,8 @@ learning:
   require_source_references: true
   manifest: "docs/features/{{ticket_id}}/learning.json"
   normal_require_regression_evidence: true
-# Replace commands with target project commands. Browser projects should use npx playwright test.
+# These commands run THIS template's own tests. Replace them with your project's
+# lint/test/E2E commands after copying (v5.1 requires checks to be enabled).
 checks:
   enabled: true
   subtask_commands: ["python -m unittest discover -s tests -v"]
@@ -52,6 +54,10 @@ verification:
   high_review_mode: "cross_model"
   require_diff_fingerprint: true
   reject_haiku_reviewer: true
+  # Model allow-lists (substring match). Empty means any model; Haiku never grades.
+  normal_builder_models: []
+  high_builder_models: []
+  normal_reviewer_models: []
   allowed_evidence_kinds: [e2e, playwright, screenshot, runtime_log, api_trace]
 diff_hygiene:
   enabled: true

@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -300,7 +301,7 @@ class LeanModeTests(unittest.TestCase):
         def human(tier):
             return set(feature.phase_order_for(tier)) - feature.auto_close_gates(tier)
 
-        self.assertEqual(human("normal"), {"plan"})
+        self.assertEqual(human("normal"), {"plan", "verify"})
         self.assertEqual(human("high"), {"analysis", "design", "plan", "execute", "verify"})
 
     def test_advance_stops_a_normal_ticket_at_verify(self):
@@ -331,7 +332,9 @@ class LeanModeTests(unittest.TestCase):
     def test_complete_subtask_requires_a_new_commit(self):
         with tempfile.TemporaryDirectory() as directory:
             saved = (feature.ACTIVE_FILE, feature.FEATURE_STATE_DIR, feature.read_feature, feature.git_head_full, feature.CONFIG)
+            saved_cwd = os.getcwd()
             try:
+                os.chdir(directory)  # evidence logs are written under cwd; keep them out of the repo
                 feature.ACTIVE_FILE = Path(directory) / "active.json"
                 feature.FEATURE_STATE_DIR = Path(directory) / "features"
                 feature.read_feature = lambda ticket, doc=self.LEAN: (doc, None)
@@ -350,6 +353,7 @@ class LeanModeTests(unittest.TestCase):
                 feature.cmd_complete_subtask(["SUB-1.1"], feature.load_state())
                 self.assertEqual(feature.load_state()["subtask_commits"], {"SUB-1.1": "bbbbbbb"})
             finally:
+                os.chdir(saved_cwd)
                 feature.ACTIVE_FILE, feature.FEATURE_STATE_DIR, feature.read_feature, feature.git_head_full, feature.CONFIG = saved
 
     def test_complete_subtask_is_blocked_by_hygiene_issues(self):
@@ -412,6 +416,16 @@ class DeterministicCheckTests(unittest.TestCase):
             self.assertEqual(feature.hygiene_issues(self.DIFF), [])
         finally:
             feature.CONFIG = saved
+
+    def test_v50_config_keeps_v5_behaviour(self):
+        saved_config, saved_v51 = feature.CONFIG, feature.IS_V51
+        try:
+            feature.CONFIG = {**saved_config, "version": "5.0.0", "checks": {"enabled": False}}
+            feature.IS_V51 = False
+            self.assertTrue(feature.validate_config())
+            self.assertEqual(feature.run_configured_checks("verify_commands"), [])
+        finally:
+            feature.CONFIG, feature.IS_V51 = saved_config, saved_v51
 
     def test_configured_checks_fail_closed_when_disabled(self):
         saved_config = feature.CONFIG

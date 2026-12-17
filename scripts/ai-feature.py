@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Feature workflow state and evidence gates (v5.1).
 
-Normal: 6 phases, one human gate (plan).
+Normal: 6 phases; human gates plan and verify (verify optional via config).
 High-risk: 7 phases, 5 human gates.
 Token-lean: shorter SSOT, no separate doc commits.
 
@@ -129,6 +129,10 @@ except (OSError, ValueError) as exc:
     print(f"Configuration error: {exc}", file=sys.stderr)
     CONFIG = {}
 
+# v5.1 verification gates apply only to v5.1 configs; 5.0 configs keep v5 behaviour.
+IS_V51 = config_value(CONFIG, "version") == "5.1.0"
+LEGACY_VERSIONS = ("5.0.0", "4.0.0", "3.2.0")
+
 # --- Phase definitions ---
 
 PHASES_NORMAL = config_value(CONFIG, "workflow", "phases", default=["analysis", "plan", "execute", "verify", "final"])
@@ -225,7 +229,6 @@ def default_state(ticket=None):
         "learner_session": None,
         "human_corrections": [],
         "verification_run": None,
-        "learn_skipped": False,
         "updated_at": None,
     }
 
@@ -556,7 +559,7 @@ def check_verification_evidence(ticket, state=None):
         for label in ["Regression Evidence (paths, CI run or report)", "Security Verification (or N/A with rationale)"]:
             if is_placeholder(field_body(document, label)):
                 missing.append(f"Verification field '{label}' is empty or unfilled")
-    if state is not None:
+    if IS_V51 and state is not None:
         missing.extend(validate_verification(ticket, state, CONFIG, Path.cwd()))
     return missing
 
@@ -596,6 +599,8 @@ def check_diff_hygiene(base_rev):
     return hygiene_issues(result.stdout)
 
 def run_configured_checks(command_key):
+    if not IS_V51 and not flag_enabled("checks", "enabled", default=False):
+        return []
     state = load_state()
     ticket = state.get("ticket_id")
     if not ticket:
@@ -610,11 +615,8 @@ def check_learning_evidence(ticket, state=None, require_source_references=None):
     if require_source_references is None:
         require_source_references = flag_enabled("learning", "require_source_references")
     missing = []
-    if ticket_tier(document) == "normal" and state is not None:
-        corrections = state.get("human_corrections") or []
-        state["learn_skipped"] = not bool(corrections)
-        save_state(state)
-        return validate_learning(ticket, state, CONFIG, Path.cwd()) if corrections else []
+    if IS_V51 and ticket_tier(document) == "normal" and state is not None:
+        return validate_learning(ticket, state, CONFIG, Path.cwd())
     if ticket_tier(document) == "normal":
         body = section_body_phase(document, "learn") or ""
         if is_placeholder(body) or body.strip().lower() in ("", "-", "todo", "tbd"):
@@ -824,13 +826,18 @@ def cmd_approve(args, state):
         "plan": lambda: check_plan_evidence(ticket),
         "execute": lambda: check_execution_evidence(ticket, state),
         # Normal tickets have no learn phase, so their ship gate also checks learning.
-        "verify": lambda: check_verification_evidence(ticket, state),
+        "verify": lambda: check_verification_evidence(ticket, state)
+        + (check_learning_evidence(ticket) if tier == "normal" and not IS_V51 else []),
         "learn": lambda: check_learning_evidence(ticket, state),
     }
     if phase in checkers:
         missing = checkers[phase]()
         if missing:
             raise ValueError(f"Cannot approve '{phase}'; evidence gate failed:\n" + "\n".join(f"- {item}" for item in missing))
+    if phase == "verify" and not IS_V51:
+        failures = run_configured_checks("verify_commands")
+        if failures:
+            raise ValueError("Cannot approve 'verify'; configured checks failed:\n" + "\n".join(f"- {item}" for item in failures))
     document, error = read_feature(ticket)
     if error:
         raise ValueError(error)
@@ -905,6 +912,9 @@ def cmd_complete_subtask(args, state):
 def cmd_verify(args, state):
     require_ticket(state)
     require_phase(state, "verify")
+    if not IS_V51:
+        print("Fill the Verification section, then `approve verify`.")
+        return
     failures, log_paths = run_configured_commands("verify_commands", CONFIG, state["ticket_id"], Path.cwd())
     if failures:
         raise ValueError("VERIFY commands failed:\n" + "\n".join(f"- {item}" for item in failures))
@@ -991,9 +1001,10 @@ def cmd_reset(args, state):
 def validate_config():
     errors = []
     version = config_value(CONFIG, "version")
-    if version != "5.1.0":
-        errors.append(f"version should be 5.1.0 (found {version})")
-    errors.extend(validate_v51_config(CONFIG))
+    if version == "5.1.0":
+        errors.extend(validate_v51_config(CONFIG))
+    elif version not in LEGACY_VERSIONS:
+        errors.append(f"version should be 5.1.0 or 5.0.0 (found {version})")
     for section in ["workflow", "state", "templates"]:
         if not isinstance(CONFIG.get(section), dict):
             errors.append(f"missing top-level section: {section}")
@@ -1013,8 +1024,8 @@ def cmd_session(args, state):
     if len(args) == 2:
         session_id = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
         source = os.environ.get("CLAUDE_CODE_SESSION_SOURCE", "")
-        model = os.environ.get("CLAUDE_CODE_MODEL_ID", "")
-        if not session_id or not source or not model:
+        model = os.environ.get("CLAUDE_CODE_MODEL_ID", "") or "unknown"
+        if not session_id or not source:
             raise ValueError("Session identity missing. Enable SessionStart hook and start a new session.")
         provider, capture_method = "anthropic", "claude_session_start"
     elif len(args) == 5:

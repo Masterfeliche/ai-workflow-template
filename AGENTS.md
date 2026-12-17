@@ -1,7 +1,7 @@
 # AI Engineering Workflow v5.1
 
 ## Lifecycle
-Normal: `ANALYSIS → PLAN → EXECUTE → VERIFY → LEARN → FINAL` (human gate: PLAN).
+Normal: `ANALYSIS → PLAN → EXECUTE → VERIFY → LEARN → FINAL` (human gates: PLAN, VERIFY; VERIFY is optional via `human_gates_normal`).
 High: `ANALYSIS → DESIGN → PLAN → EXECUTE → VERIFY → LEARN → FINAL` (human gates: ANALYSIS, DESIGN, PLAN, EXECUTE, VERIFY).
 
 ## Rules
@@ -29,6 +29,7 @@ python scripts/ai-feature.py next-subtask <SUB-KEY>
 python scripts/ai-feature.py complete-subtask <SUB-KEY>
 python scripts/ai-feature.py verify
 python scripts/ai-feature.py finalize
+python scripts/ai-feature.py reset
 ```
 
 ## Layout

@@ -12,9 +12,11 @@ def main():
     sid=str(event.get("session_id") or "").strip()
     source=str(event.get("source") or "").strip()
     model=str(event.get("model") or "").strip()
-    if not sid or not source or not model:
-        print("SessionStart must provide session_id, source and model; role registration blocked.",file=sys.stderr)
+    if not sid or not source:
+        print("SessionStart must provide session_id and source; role registration blocked.",file=sys.stderr)
         return 2
+    # Claude Code may omit `model` (e.g. after /clear or session recovery).
+    model=model or "unknown"
     env_file=os.environ.get("CLAUDE_ENV_FILE")
     if env_file:
         with Path(env_file).open("a",encoding="utf-8") as handle:
